@@ -480,7 +480,7 @@ fn main() {
                 let mut best: Option<(i32, Mv)> = None;
                 for (m, q) in &moves {
                     // depth-3 negamax: our move, opponent reply, our move
-                    let score = -search(q, 2, -1_000_000, 1_000_000) + (rng.next() % 5) as i32;
+                    let score = -search(q, 2, -1_000_000, 1_000_000) + (rng.next() % 2) as i32;
                     if best.map_or(true, |(bs, _)| score > bs) {
                         best = Some((score, *m));
                     }
