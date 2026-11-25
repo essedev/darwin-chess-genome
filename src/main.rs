@@ -1,3 +1,465 @@
+use std::io::{self, BufRead, Write};
+
+// Square index: 0 = a1 .. 7 = h1, 56 = a8 .. 63 = h8.
+// Piece codes: 1 P, 2 N, 3 B, 4 R, 5 Q, 6 K; white positive, black negative.
+
+const KN: [(i32, i32); 8] = [(1, 2), (2, 1), (2, -1), (1, -2), (-1, -2), (-2, -1), (-2, 1), (-1, 2)];
+const KG: [(i32, i32); 8] = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)];
+const DIAG: [(i32, i32); 4] = [(1, 1), (1, -1), (-1, 1), (-1, -1)];
+const ORTH: [(i32, i32); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
+const START_FEN: &str = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Mv {
+    from: u8,
+    to: u8,
+    promo: u8, // 0 or piece kind 2..5
+}
+
+#[derive(Clone, Copy)]
+struct Pos {
+    b: [i8; 64],
+    white: bool,
+    castle: u8, // 1 K, 2 Q, 4 k, 8 q
+    ep: i8,     // -1 none
+}
+
+fn on(f: i32, r: i32) -> Option<usize> {
+    if (0..8).contains(&f) && (0..8).contains(&r) {
+        Some((r * 8 + f) as usize)
+    } else {
+        None
+    }
+}
+
+fn attacked(b: &[i8; 64], s: usize, by_white: bool) -> bool {
+    let sign: i8 = if by_white { 1 } else { -1 };
+    let f = (s % 8) as i32;
+    let r = (s / 8) as i32;
+    let pr = if by_white { r - 1 } else { r + 1 };
+    for df in [-1, 1] {
+        if let Some(t) = on(f + df, pr) {
+            if b[t] == sign * 1 {
+                return true;
+            }
+        }
+    }
+    for (dx, dy) in KN {
+        if let Some(t) = on(f + dx, r + dy) {
+            if b[t] == sign * 2 {
+                return true;
+            }
+        }
+    }
+    for (dx, dy) in KG {
+        if let Some(t) = on(f + dx, r + dy) {
+            if b[t] == sign * 6 {
+                return true;
+            }
+        }
+    }
+    for (dirs, pk) in [(DIAG.as_slice(), 3i8), (ORTH.as_slice(), 4i8)] {
+        for &(dx, dy) in dirs {
+            let (mut x, mut y) = (f + dx, r + dy);
+            while let Some(t) = on(x, y) {
+                let q = b[t];
+                if q != 0 {
+                    if q == sign * pk || q == sign * 5 {
+                        return true;
+                    }
+                    break;
+                }
+                x += dx;
+                y += dy;
+            }
+        }
+    }
+    false
+}
+
+fn push_promos(out: &mut Vec<Mv>, from: usize, to: usize, promo_rank: usize) {
+    if to / 8 == promo_rank {
+        for pk in [2u8, 3, 4, 5] {
+            out.push(Mv { from: from as u8, to: to as u8, promo: pk });
+        }
+    } else {
+        out.push(Mv { from: from as u8, to: to as u8, promo: 0 });
+    }
+}
+
+fn gen_moves(p: &Pos, out: &mut Vec<Mv>) {
+    let side: i8 = if p.white { 1 } else { -1 };
+    for s in 0..64usize {
+        let pc = p.b[s];
+        if pc == 0 || pc.signum() != side {
+            continue;
+        }
+        let f = (s % 8) as i32;
+        let r = (s / 8) as i32;
+        match pc.abs() {
+            1 => {
+                let dir: i32 = 8 * side as i32;
+                let promo_rank = if p.white { 7 } else { 0 };
+                let start_rank = if p.white { 1 } else { 6 };
+                let t1 = s as i32 + dir;
+                if (0..64).contains(&t1) && p.b[t1 as usize] == 0 {
+                    push_promos(out, s, t1 as usize, promo_rank);
+                    let t2 = t1 + dir;
+                    if r == start_rank && p.b[t2 as usize] == 0 {
+                        out.push(Mv { from: s as u8, to: t2 as u8, promo: 0 });
+                    }
+                }
+                for df in [-1, 1] {
+                    if let Some(t) = on(f + df, r + side as i32) {
+                        let q = p.b[t];
+                        if (q != 0 && q.signum() != side) || t as i8 == p.ep {
+                            push_promos(out, s, t, promo_rank);
+                        }
+                    }
+                }
+            }
+            2 => {
+                for (dx, dy) in KN {
+                    if let Some(t) = on(f + dx, r + dy) {
+                        if p.b[t].signum() != side {
+                            out.push(Mv { from: s as u8, to: t as u8, promo: 0 });
+                        }
+                    }
+                }
+            }
+            6 => {
+                for (dx, dy) in KG {
+                    if let Some(t) = on(f + dx, r + dy) {
+                        if p.b[t].signum() != side {
+                            out.push(Mv { from: s as u8, to: t as u8, promo: 0 });
+                        }
+                    }
+                }
+                let opp_white = !p.white;
+                if p.white && s == 4 {
+                    if p.castle & 1 != 0
+                        && p.b[5] == 0
+                        && p.b[6] == 0
+                        && p.b[7] == 4
+                        && !attacked(&p.b, 4, opp_white)
+                        && !attacked(&p.b, 5, opp_white)
+                        && !attacked(&p.b, 6, opp_white)
+                    {
+                        out.push(Mv { from: 4, to: 6, promo: 0 });
+                    }
+                    if p.castle & 2 != 0
+                        && p.b[1] == 0
+                        && p.b[2] == 0
+                        && p.b[3] == 0
+                        && p.b[0] == 4
+                        && !attacked(&p.b, 4, opp_white)
+                        && !attacked(&p.b, 3, opp_white)
+                        && !attacked(&p.b, 2, opp_white)
+                    {
+                        out.push(Mv { from: 4, to: 2, promo: 0 });
+                    }
+                }
+                if !p.white && s == 60 {
+                    if p.castle & 4 != 0
+                        && p.b[61] == 0
+                        && p.b[62] == 0
+                        && p.b[63] == -4
+                        && !attacked(&p.b, 60, opp_white)
+                        && !attacked(&p.b, 61, opp_white)
+                        && !attacked(&p.b, 62, opp_white)
+                    {
+                        out.push(Mv { from: 60, to: 62, promo: 0 });
+                    }
+                    if p.castle & 8 != 0
+                        && p.b[57] == 0
+                        && p.b[58] == 0
+                        && p.b[59] == 0
+                        && p.b[56] == -4
+                        && !attacked(&p.b, 60, opp_white)
+                        && !attacked(&p.b, 59, opp_white)
+                        && !attacked(&p.b, 58, opp_white)
+                    {
+                        out.push(Mv { from: 60, to: 58, promo: 0 });
+                    }
+                }
+            }
+            kind => {
+                let dirs: Vec<(i32, i32)> = match kind {
+                    3 => DIAG.to_vec(),
+                    4 => ORTH.to_vec(),
+                    _ => DIAG.iter().chain(ORTH.iter()).copied().collect(),
+                };
+                for (dx, dy) in dirs {
+                    let (mut x, mut y) = (f + dx, r + dy);
+                    while let Some(t) = on(x, y) {
+                        let q = p.b[t];
+                        if q == 0 {
+                            out.push(Mv { from: s as u8, to: t as u8, promo: 0 });
+                        } else {
+                            if q.signum() != side {
+                                out.push(Mv { from: s as u8, to: t as u8, promo: 0 });
+                            }
+                            break;
+                        }
+                        x += dx;
+                        y += dy;
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn castle_mask(s: usize) -> u8 {
+    match s {
+        0 => 2,
+        4 => 3,
+        7 => 1,
+        56 => 8,
+        60 => 12,
+        63 => 4,
+        _ => 0,
+    }
+}
+
+fn make(p: &Pos, m: Mv) -> Pos {
+    let mut q = *p;
+    let from = m.from as usize;
+    let to = m.to as usize;
+    let pc = q.b[from];
+    let side = pc.signum();
+    let kind = pc.abs();
+    q.b[from] = 0;
+    let cap = q.b[to];
+    if kind == 1 && to as i8 == p.ep && cap == 0 && from % 8 != to % 8 {
+        q.b[(to as i32 - 8 * side as i32) as usize] = 0;
+    }
+    q.b[to] = if m.promo != 0 { m.promo as i8 * side } else { pc };
+    if kind == 6 && (to as i32 - from as i32).abs() == 2 {
+        match to {
+            6 => { q.b[7] = 0; q.b[5] = 4; }
+            2 => { q.b[0] = 0; q.b[3] = 4; }
+            62 => { q.b[63] = 0; q.b[61] = -4; }
+            58 => { q.b[56] = 0; q.b[59] = -4; }
+            _ => {}
+        }
+    }
+    q.ep = if kind == 1 && (to as i32 - from as i32).abs() == 16 {
+        ((from + to) / 2) as i8
+    } else {
+        -1
+    };
+    q.castle &= !(castle_mask(from) | castle_mask(to));
+    q.white = !p.white;
+    q
+}
+
+fn in_check_after(q: &Pos, mover_white: bool) -> bool {
+    let king = if mover_white { 6 } else { -6 };
+    match q.b.iter().position(|&x| x == king) {
+        Some(ks) => attacked(&q.b, ks, !mover_white),
+        None => false,
+    }
+}
+
+fn legal_moves(p: &Pos) -> Vec<(Mv, Pos)> {
+    let mut v = Vec::with_capacity(48);
+    gen_moves(p, &mut v);
+    let mut out = Vec::with_capacity(v.len());
+    for m in v {
+        let q = make(p, m);
+        if !in_check_after(&q, p.white) {
+            out.push((m, q));
+        }
+    }
+    out
+}
+
+fn perft(p: &Pos, depth: u32) -> u64 {
+    if depth == 0 {
+        return 1;
+    }
+    let moves = legal_moves(p);
+    if depth == 1 {
+        return moves.len() as u64;
+    }
+    moves.iter().map(|(_, q)| perft(q, depth - 1)).sum()
+}
+
+fn sq_name(s: u8) -> String {
+    let s = s as usize;
+    format!("{}{}", (b'a' + (s % 8) as u8) as char, (b'1' + (s / 8) as u8) as char)
+}
+
+fn mv_str(m: Mv) -> String {
+    let mut s = format!("{}{}", sq_name(m.from), sq_name(m.to));
+    if m.promo != 0 {
+        s.push(b" nbrq"[m.promo as usize - 1] as char);
+    }
+    s
+}
+
+fn parse_fen(fen: &str) -> Option<Pos> {
+    let f: Vec<&str> = fen.split_whitespace().collect();
+    if f.len() < 4 {
+        return None;
+    }
+    let mut b = [0i8; 64];
+    let mut r: i32 = 7;
+    let mut file: i32 = 0;
+    for c in f[0].chars() {
+        match c {
+            '/' => { r -= 1; file = 0; }
+            '1'..='8' => file += c as i32 - '0' as i32,
+            _ => {
+                let kind = match c.to_ascii_lowercase() {
+                    'p' => 1,
+                    'n' => 2,
+                    'b' => 3,
+                    'r' => 4,
+                    'q' => 5,
+                    'k' => 6,
+                    _ => return None,
+                };
+                let sign = if c.is_ascii_uppercase() { 1 } else { -1 };
+                let s = on(file, r)?;
+                b[s] = kind * sign;
+                file += 1;
+            }
+        }
+    }
+    let white = f[1] == "w";
+    let mut castle = 0;
+    for c in f[2].chars() {
+        castle |= match c { 'K' => 1, 'Q' => 2, 'k' => 4, 'q' => 8, _ => 0 };
+    }
+    let ep = if f[3] == "-" {
+        -1
+    } else {
+        let bs = f[3].as_bytes();
+        ((bs[0] - b'a') as i32 + 8 * (bs[1] - b'1') as i32) as i8
+    };
+    Some(Pos { b, white, castle, ep })
+}
+
+fn parse_move(p: &Pos, s: &str) -> Option<Mv> {
+    let bs = s.as_bytes();
+    if bs.len() < 4 {
+        return None;
+    }
+    let from = (bs[0].wrapping_sub(b'a') as usize) + 8 * (bs[1].wrapping_sub(b'1') as usize);
+    let to = (bs[2].wrapping_sub(b'a') as usize) + 8 * (bs[3].wrapping_sub(b'1') as usize);
+    let promo = if bs.len() >= 5 {
+        match bs[4] { b'n' => 2, b'b' => 3, b'r' => 4, b'q' => 5, _ => 0 }
+    } else {
+        0
+    };
+    legal_moves(p)
+        .into_iter()
+        .map(|(m, _)| m)
+        .find(|m| m.from as usize == from && m.to as usize == to && m.promo == promo)
+}
+
+fn value(kind: i8) -> i32 {
+    match kind {
+        1 => 100,
+        2 => 320,
+        3 => 330,
+        4 => 500,
+        5 => 900,
+        _ => 0,
+    }
+}
+
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+}
+
 fn main() {
-    println!("Hello, world!");
+    let mut pos = parse_fen(START_FEN).unwrap();
+    let mut rng = Rng(0x9E3779B97F4A7C15);
+    let stdout = io::stdout();
+    let mut out = stdout.lock();
+    for line in io::stdin().lock().lines() {
+        let line = match line {
+            Ok(l) => l,
+            Err(_) => break,
+        };
+        let toks: Vec<&str> = line.split_whitespace().collect();
+        let Some(&cmd) = toks.first() else { continue };
+        match cmd {
+            "uci" => {
+                writeln!(out, "id name genome").ok();
+                writeln!(out, "id author darwin").ok();
+                writeln!(out, "uciok").ok();
+            }
+            "isready" => {
+                writeln!(out, "readyok").ok();
+            }
+            "ucinewgame" => {
+                pos = parse_fen(START_FEN).unwrap();
+            }
+            "position" => {
+                let mut idx = 1;
+                let mut p = if toks.get(1) == Some(&"startpos") {
+                    idx = 2;
+                    parse_fen(START_FEN).unwrap()
+                } else if toks.get(1) == Some(&"fen") {
+                    let end = toks.iter().position(|&t| t == "moves").unwrap_or(toks.len());
+                    idx = end;
+                    match parse_fen(&toks[2..end].join(" ")) {
+                        Some(p) => p,
+                        None => continue,
+                    }
+                } else {
+                    continue;
+                };
+                if toks.get(idx) == Some(&"moves") {
+                    for ms in &toks[idx + 1..] {
+                        if let Some(m) = parse_move(&p, ms) {
+                            p = make(&p, m);
+                        }
+                    }
+                }
+                pos = p;
+            }
+            "perft" => {
+                let depth: u32 = toks.get(1).and_then(|d| d.parse().ok()).unwrap_or(1);
+                let mut total = 0u64;
+                for (m, q) in legal_moves(&pos) {
+                    let n = if depth <= 1 { 1 } else { perft(&q, depth - 1) };
+                    writeln!(out, "{}: {}", mv_str(m), n).ok();
+                    total += n;
+                }
+                writeln!(out, "total: {}", total).ok();
+            }
+            "go" => {
+                let moves = legal_moves(&pos);
+                let mut best: Option<(i32, Mv)> = None;
+                for (m, _) in &moves {
+                    let cap = pos.b[m.to as usize];
+                    let mut score = value(cap.abs()) + (rng.next() % 30) as i32;
+                    if m.promo != 0 {
+                        score += value(m.promo as i8) - 100;
+                    }
+                    if best.map_or(true, |(bs, _)| score > bs) {
+                        best = Some((score, *m));
+                    }
+                }
+                match best {
+                    Some((_, m)) => writeln!(out, "bestmove {}", mv_str(m)).ok(),
+                    None => writeln!(out, "bestmove 0000").ok(),
+                };
+            }
+            "quit" => break,
+            _ => {}
+        }
+        out.flush().ok();
+    }
 }
