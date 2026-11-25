@@ -399,7 +399,8 @@ fn eval(p: &Pos) -> i32 {
             mat += if k > 0 { v } else { -v };
         }
     }
-    if p.white { mat } else { -mat }
+    // small tempo bonus for the side to move
+    if p.white { mat + 5 } else { -mat + 5 }
 }
 
 // Negamax from the side to move in p; returns score for side to move.
