@@ -392,6 +392,30 @@ fn eval(p: &Pos) -> i32 {
     if p.white { mat } else { -mat }
 }
 
+// Quiescence: stand pat, then search captures only, to avoid the horizon effect.
+fn qsearch(p: &Pos, mut alpha: i32, beta: i32) -> i32 {
+    let stand = eval(p);
+    if stand >= beta {
+        return stand;
+    }
+    if stand > alpha {
+        alpha = stand;
+    }
+    for (m, q) in legal_moves(p) {
+        if p.b[m.to as usize] == 0 {
+            continue;
+        }
+        let s = -qsearch(&q, -beta, -alpha);
+        if s >= beta {
+            return s;
+        }
+        if s > alpha {
+            alpha = s;
+        }
+    }
+    alpha
+}
+
 // Negamax from the side to move in p; returns score for side to move.
 fn search(p: &Pos, depth: u32, mut alpha: i32, beta: i32) -> i32 {
     let moves = legal_moves(p);
@@ -399,7 +423,7 @@ fn search(p: &Pos, depth: u32, mut alpha: i32, beta: i32) -> i32 {
         return if in_check_after(p, p.white) { -100_000 } else { 0 };
     }
     if depth == 0 {
-        return eval(p);
+        return qsearch(p, alpha, beta);
     }
     let mut best = -1_000_000;
     for (_, q) in &moves {
