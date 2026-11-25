@@ -1,4 +1,7 @@
 use std::io::{self, BufRead, Write};
+use std::time::{Duration, Instant};
+
+const MAXD: u32 = 8;
 
 // Square index: 0 = a1 .. 7 = h1, 56 = a8 .. 63 = h8.
 // Piece codes: 1 P, 2 N, 3 B, 4 R, 5 Q, 6 K; white positive, black negative.
@@ -417,18 +420,55 @@ fn eval(p: &Pos) -> i32 {
     if p.white { mat } else { -mat }
 }
 
+struct Ctx {
+    start: Instant,
+    limit: Option<Duration>,
+    nodes: u64,
+    aborted: bool,
+}
+
+// Capture ordering: MVV-LVA, promotions first.
+fn order_score(p: &Pos, m: Mv) -> i32 {
+    let mut s = 0;
+    if m.promo != 0 {
+        s += 8_000 + value(m.promo as i8);
+    }
+    let victim = p.b[m.to as usize].abs();
+    let attacker = p.b[m.from as usize].abs();
+    if victim != 0 {
+        let a = if attacker == 6 { 600 } else { value(attacker) };
+        s += 10_000 + value(victim) * 10 - a;
+    }
+    s
+}
+
 // Negamax from the side to move in p; returns score for side to move.
-fn search(p: &Pos, depth: u32, mut alpha: i32, beta: i32) -> i32 {
-    let moves = legal_moves(p);
+fn search(p: &Pos, depth: u32, mut alpha: i32, beta: i32, ctx: &mut Ctx) -> i32 {
+    ctx.nodes += 1;
+    if ctx.nodes & 1023 == 0 {
+        if let Some(l) = ctx.limit {
+            if ctx.start.elapsed() >= l {
+                ctx.aborted = true;
+            }
+        }
+    }
+    if ctx.aborted {
+        return 0;
+    }
+    let mut moves = legal_moves(p);
     if moves.is_empty() {
         return if in_check_after(p, p.white) { -100_000 } else { 0 };
     }
     if depth == 0 {
         return eval(p);
     }
+    moves.sort_by_key(|(m, _)| std::cmp::Reverse(order_score(p, *m)));
     let mut best = -1_000_000;
     for (_, q) in &moves {
-        let s = -search(q, depth - 1, -beta, -alpha);
+        let s = -search(q, depth - 1, -beta, -alpha, ctx);
+        if ctx.aborted {
+            return 0;
+        }
         if s > best {
             best = s;
         }
@@ -440,6 +480,30 @@ fn search(p: &Pos, depth: u32, mut alpha: i32, beta: i32) -> i32 {
         }
     }
     best
+}
+
+// Returns (time limit, maximum depth) from a go command.
+fn parse_go(toks: &[&str], white: bool) -> (Option<Duration>, u32) {
+    let get = |name: &str| {
+        toks.iter()
+            .position(|&t| t == name)
+            .and_then(|i| toks.get(i + 1))
+            .and_then(|v| v.parse::<u64>().ok())
+    };
+    let depth_cmd = get("depth").map(|d| d as u32);
+    if let Some(mt) = get("movetime") {
+        return (Some(Duration::from_millis(mt * 4 / 5)), depth_cmd.unwrap_or(MAXD));
+    }
+    let (my, inc) = if white {
+        (get("wtime"), get("winc"))
+    } else {
+        (get("btime"), get("binc"))
+    };
+    if let Some(t) = my {
+        let ms = (t / 30 + inc.unwrap_or(0) / 2).min(t / 4).max(1);
+        return (Some(Duration::from_millis(ms)), depth_cmd.unwrap_or(MAXD));
+    }
+    (None, depth_cmd.unwrap_or(4))
 }
 
 fn main() {
@@ -501,17 +565,50 @@ fn main() {
                 writeln!(out, "total: {}", total).ok();
             }
             "go" => {
-                let moves = legal_moves(&pos);
-                let mut best: Option<(i32, Mv)> = None;
-                for (m, q) in &moves {
-                    // depth-3 negamax: our move, opponent reply, our move
-                    let score = -search(q, 2, -1_000_000, 1_000_000) + (rng.next() % 5) as i32;
-                    if best.map_or(true, |(bs, _)| score > bs) {
-                        best = Some((score, *m));
+                let (limit, maxd) = parse_go(&toks, pos.white);
+                let mut ctx = Ctx { start: Instant::now(), limit: None, nodes: 0, aborted: false };
+                let mut order = legal_moves(&pos);
+                order.sort_by_key(|(m, _)| std::cmp::Reverse(order_score(&pos, *m)));
+                let mut best_mv: Option<Mv> = order.first().map(|(m, _)| *m);
+                // iterative deepening: root move i searched with noise 0..4 as before
+                for depth in 1..=maxd {
+                    // depths 1-3 always complete (fixed depth-3 behaviour); the clock applies from depth 4
+                    ctx.limit = if depth <= 3 { None } else { limit };
+                    if let Some(l) = ctx.limit {
+                        if ctx.start.elapsed() >= l {
+                            break;
+                        }
+                    }
+                    if let Some(pm) = best_mv {
+                        if let Some(i) = order.iter().position(|(m, _)| *m == pm) {
+                            order[..=i].rotate_right(1);
+                        }
+                    }
+                    let mut iter_best: Option<(i32, Mv)> = None;
+                    let mut alpha_n = -1_000_000;
+                    for (m, q) in &order {
+                        let noise = (rng.next() % 5) as i32;
+                        // a move whose raw score is <= alpha_n - 4 cannot beat the best noisy score
+                        let raw_alpha = if iter_best.is_some() { alpha_n - 4 } else { -1_000_000 };
+                        let r = -search(q, depth - 1, -1_000_000, -raw_alpha, &mut ctx);
+                        if ctx.aborted {
+                            break;
+                        }
+                        let score = r + noise;
+                        if iter_best.map_or(true, |(bs, _)| score > bs) {
+                            iter_best = Some((score, *m));
+                            alpha_n = score;
+                        }
+                    }
+                    if ctx.aborted {
+                        break;
+                    }
+                    if let Some((_, m)) = iter_best {
+                        best_mv = Some(m);
                     }
                 }
-                match best {
-                    Some((_, m)) => writeln!(out, "bestmove {}", mv_str(m)).ok(),
+                match best_mv {
+                    Some(m) => writeln!(out, "bestmove {}", mv_str(m)).ok(),
                     None => writeln!(out, "bestmove 0000").ok(),
                 };
             }
