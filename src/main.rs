@@ -442,9 +442,14 @@ fn main() {
             "go" => {
                 let moves = legal_moves(&pos);
                 let mut best: Option<(i32, Mv)> = None;
-                for (m, _) in &moves {
+                for (m, q) in &moves {
                     let cap = pos.b[m.to as usize];
+                    let mover = pos.b[m.from as usize];
                     let mut score = value(cap.abs()) + (rng.next() % 30) as i32;
+                    let mover_white = mover > 0;
+                    if attacked(&q.b, m.to as usize, !mover_white) {
+                        score -= value(mover.abs()) / 2;
+                    }
                     if m.promo != 0 {
                         score += value(m.promo as i8) - 100;
                     }
