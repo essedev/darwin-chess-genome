@@ -383,9 +383,13 @@ impl Rng {
 
 fn eval(p: &Pos) -> i32 {
     let mut mat = 0;
-    for &k in p.b.iter() {
+    for (s, &k) in p.b.iter().enumerate() {
         if k != 0 {
-            let v = value(k.abs());
+            let mut v = value(k.abs());
+            // small centre bonus for knights and bishops
+            if (k.abs() == 2 || k.abs() == 3) && matches!(s, 27 | 28 | 35 | 36) {
+                v += 10;
+            }
             mat += if k > 0 { v } else { -v };
         }
     }
