@@ -2,6 +2,8 @@ use std::io::{self, BufRead, Write};
 use std::time::{Duration, Instant};
 
 const MAXD: u32 = 8;
+// mate score; a mate found at ply n scores MATE - n, so faster mates are preferred
+const MATE: i32 = 100_000;
 
 // Square index: 0 = a1 .. 7 = h1, 56 = a8 .. 63 = h8.
 // Piece codes: 1 P, 2 N, 3 B, 4 R, 5 Q, 6 K; white positive, black negative.
@@ -443,7 +445,7 @@ fn order_score(p: &Pos, m: Mv) -> i32 {
 }
 
 // Negamax from the side to move in p; returns score for side to move.
-fn search(p: &Pos, depth: u32, mut alpha: i32, beta: i32, ctx: &mut Ctx) -> i32 {
+fn search(p: &Pos, depth: u32, ply: i32, mut alpha: i32, beta: i32, ctx: &mut Ctx) -> i32 {
     ctx.nodes += 1;
     if ctx.nodes & 1023 == 0 {
         if let Some(l) = ctx.limit {
@@ -457,7 +459,7 @@ fn search(p: &Pos, depth: u32, mut alpha: i32, beta: i32, ctx: &mut Ctx) -> i32 
     }
     let mut moves = legal_moves(p);
     if moves.is_empty() {
-        return if in_check_after(p, p.white) { -100_000 } else { 0 };
+        return if in_check_after(p, p.white) { -(MATE - ply) } else { 0 };
     }
     if depth == 0 {
         return eval(p);
@@ -465,7 +467,7 @@ fn search(p: &Pos, depth: u32, mut alpha: i32, beta: i32, ctx: &mut Ctx) -> i32 
     moves.sort_by_key(|(m, _)| std::cmp::Reverse(order_score(p, *m)));
     let mut best = -1_000_000;
     for (_, q) in &moves {
-        let s = -search(q, depth - 1, -beta, -alpha, ctx);
+        let s = -search(q, depth - 1, ply + 1, -beta, -alpha, ctx);
         if ctx.aborted {
             return 0;
         }
@@ -590,7 +592,7 @@ fn main() {
                         let noise = (rng.next() % 5) as i32;
                         // a move whose raw score is <= alpha_n - 4 cannot beat the best noisy score
                         let raw_alpha = if iter_best.is_some() { alpha_n - 4 } else { -1_000_000 };
-                        let r = -search(q, depth - 1, -1_000_000, -raw_alpha, &mut ctx);
+                        let r = -search(q, depth - 1, 1, -1_000_000, -raw_alpha, &mut ctx);
                         if ctx.aborted {
                             break;
                         }
