@@ -396,7 +396,7 @@ fn eval(p: &Pos) -> i32 {
 fn search(p: &Pos, depth: u32, mut alpha: i32, beta: i32) -> i32 {
     let moves = legal_moves(p);
     if moves.is_empty() {
-        return if in_check_after(p, p.white) { -100_000 } else { 0 };
+        return if in_check_after(p, p.white) { -100_000 - depth as i32 } else { 0 };
     }
     if depth == 0 {
         return eval(p);
