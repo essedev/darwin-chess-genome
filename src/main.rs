@@ -401,6 +401,10 @@ fn eval(p: &Pos) -> i32 {
             if (k.abs() == 2 || k.abs() == 3) && matches!(s, 27 | 28 | 35 | 36) {
                 v += 10;
             }
+            // small bonus for knights on classical development squares (c3,f3,c6,f6)
+            if k.abs() == 2 && matches!(s, 18 | 21 | 42 | 45) {
+                v += 6;
+            }
             // small bonus for pawns advanced toward promotion
             if k == 1 {
                 v += 2 * ((s / 8) as i32 - 1);
