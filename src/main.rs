@@ -397,6 +397,12 @@ fn eval(p: &Pos) -> i32 {
             if k.abs() == 4 && !pawn_file[s % 8] {
                 v += 12;
             }
+            // +8cp for rooks on the seventh rank (from their own side)
+            if k == 4 && s / 8 == 6 {
+                v += 8;
+            } else if k == -4 && s / 8 == 1 {
+                v += 8;
+            }
             // small centre bonus for knights and bishops
             if (k.abs() == 2 || k.abs() == 3) && matches!(s, 27 | 28 | 35 | 36) {
                 v += 10;
