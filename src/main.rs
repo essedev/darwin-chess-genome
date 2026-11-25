@@ -383,9 +383,20 @@ impl Rng {
 
 fn eval(p: &Pos) -> i32 {
     let mut mat = 0;
+    // files with no pawns of either colour (for rook open-file bonus)
+    let mut pawn_file = [false; 8];
+    for (s, &k) in p.b.iter().enumerate() {
+        if k.abs() == 1 {
+            pawn_file[s % 8] = true;
+        }
+    }
     for (s, &k) in p.b.iter().enumerate() {
         if k != 0 {
             let mut v = value(k.abs());
+            // bonus for rooks on open files
+            if k.abs() == 4 && !pawn_file[s % 8] {
+                v += 12;
+            }
             // small centre bonus for knights and bishops
             if (k.abs() == 2 || k.abs() == 3) && matches!(s, 27 | 28 | 35 | 36) {
                 v += 10;
