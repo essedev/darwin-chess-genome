@@ -425,6 +425,62 @@ struct Ctx {
     limit: Option<Duration>,
     nodes: u64,
     aborted: bool,
+    tt: Vec<TTE>,
+}
+
+// Transposition table: one entry per slot, always replaced by the newest search.
+const TT_BITS: u32 = 20;
+const EXACT: u8 = 1;
+const LOWER: u8 = 2;
+const UPPER: u8 = 3;
+
+#[derive(Clone, Copy, Default)]
+struct TTE {
+    key: u64,
+    score: i32,
+    depth: i16,
+    flag: u8,
+    mv: Mv,
+}
+
+impl Default for Mv {
+    fn default() -> Self {
+        Mv { from: 0, to: 0, promo: 0 }
+    }
+}
+
+fn zkeys() -> &'static [[u64; 64]; 13] {
+    static K: std::sync::OnceLock<[[u64; 64]; 13]> = std::sync::OnceLock::new();
+    K.get_or_init(|| {
+        let mut s: u64 = 0x1234_5678_9abc_def0;
+        let mut t = [[0u64; 64]; 13];
+        for row in t.iter_mut() {
+            for v in row.iter_mut() {
+                s = s.wrapping_add(0x9E37_79B9_7F4A_7C15);
+                let mut z = s;
+                z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+                *v = z ^ (z >> 31);
+            }
+        }
+        t
+    })
+}
+
+fn hash(p: &Pos) -> u64 {
+    let k = zkeys();
+    let mut h: u64 = 0;
+    for (s, &pc) in p.b.iter().enumerate() {
+        if pc != 0 {
+            h ^= k[(pc + 6) as usize][s];
+        }
+    }
+    if !p.white {
+        h ^= 0x5851_F42D_4C95_7F2D;
+    }
+    h ^= (p.castle as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    h ^= ((p.ep + 1) as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
+    h
 }
 
 // Capture ordering: MVV-LVA, promotions first.
@@ -541,19 +597,42 @@ fn search(p: &Pos, depth: u32, mut alpha: i32, beta: i32, ctx: &mut Ctx) -> i32 
     if depth == 0 {
         return qsearch(p, alpha, beta, 0, ctx);
     }
+    let key = hash(p);
+    let idx = (key as usize) & ((1 << TT_BITS) - 1);
+    let mut tt_mv: Option<Mv> = None;
+    let e = ctx.tt[idx];
+    if e.flag != 0 && e.key == key {
+        if e.mv.from != e.mv.to {
+            tt_mv = Some(e.mv);
+        }
+        if e.depth as u32 >= depth {
+            match e.flag {
+                EXACT => return e.score,
+                LOWER if e.score >= beta => return e.score,
+                UPPER if e.score <= alpha => return e.score,
+                _ => {}
+            }
+        }
+    }
     let mut moves = legal_moves(p);
     if moves.is_empty() {
         return if in_check_after(p, p.white) { -100_000 } else { 0 };
     }
-    moves.sort_by_key(|(m, _)| std::cmp::Reverse(order_score(p, *m)));
+    moves.sort_by_key(|(m, _)| {
+        let bonus = if Some(*m) == tt_mv { 1_000_000 } else { 0 };
+        std::cmp::Reverse(order_score(p, *m) + bonus)
+    });
+    let orig_alpha = alpha;
     let mut best = -1_000_000;
-    for (_, q) in &moves {
+    let mut best_mv = Mv::default();
+    for (m, q) in &moves {
         let s = -search(q, depth - 1, -beta, -alpha, ctx);
         if ctx.aborted {
             return 0;
         }
         if s > best {
             best = s;
+            best_mv = *m;
         }
         if best > alpha {
             alpha = best;
@@ -562,6 +641,14 @@ fn search(p: &Pos, depth: u32, mut alpha: i32, beta: i32, ctx: &mut Ctx) -> i32 
             break;
         }
     }
+    let flag = if best <= orig_alpha {
+        UPPER
+    } else if best >= beta {
+        LOWER
+    } else {
+        EXACT
+    };
+    ctx.tt[idx] = TTE { key, score: best, depth: depth as i16, flag, mv: best_mv };
     best
 }
 
@@ -649,7 +736,7 @@ fn main() {
             }
             "go" => {
                 let (limit, maxd) = parse_go(&toks, pos.white);
-                let mut ctx = Ctx { start: Instant::now(), limit: None, nodes: 0, aborted: false };
+                let mut ctx = Ctx { start: Instant::now(), limit: None, nodes: 0, aborted: false, tt: vec![TTE::default(); 1 << TT_BITS] };
                 let mut order = legal_moves(&pos);
                 order.sort_by_key(|(m, _)| std::cmp::Reverse(order_score(&pos, *m)));
                 let mut best_mv: Option<Mv> = order.first().map(|(m, _)| *m);
