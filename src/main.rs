@@ -381,6 +381,42 @@ impl Rng {
     }
 }
 
+fn eval(p: &Pos) -> i32 {
+    let mut mat = 0;
+    for &k in p.b.iter() {
+        if k != 0 {
+            let v = value(k.abs());
+            mat += if k > 0 { v } else { -v };
+        }
+    }
+    if p.white { mat } else { -mat }
+}
+
+// Negamax from the side to move in p; returns score for side to move.
+fn search(p: &Pos, depth: u32, mut alpha: i32, beta: i32) -> i32 {
+    let moves = legal_moves(p);
+    if moves.is_empty() {
+        return if in_check_after(p, p.white) { -100_000 } else { 0 };
+    }
+    if depth == 0 {
+        return eval(p);
+    }
+    let mut best = -1_000_000;
+    for (_, q) in &moves {
+        let s = -search(q, depth - 1, -beta, -alpha);
+        if s > best {
+            best = s;
+        }
+        if best > alpha {
+            alpha = best;
+        }
+        if alpha >= beta {
+            break;
+        }
+    }
+    best
+}
+
 fn main() {
     let mut pos = parse_fen(START_FEN).unwrap();
     let mut rng = Rng(0x9E3779B97F4A7C15);
@@ -443,16 +479,8 @@ fn main() {
                 let moves = legal_moves(&pos);
                 let mut best: Option<(i32, Mv)> = None;
                 for (m, q) in &moves {
-                    let cap = pos.b[m.to as usize];
-                    let mover = pos.b[m.from as usize];
-                    let mut score = value(cap.abs()) + (rng.next() % 30) as i32;
-                    let mover_white = mover > 0;
-                    if attacked(&q.b, m.to as usize, !mover_white) {
-                        score -= value(mover.abs()) / 2;
-                    }
-                    if m.promo != 0 {
-                        score += value(m.promo as i8) - 100;
-                    }
+                    // depth-2 negamax: our move, then opponent reply
+                    let score = -search(q, 1, -1_000_000, 1_000_000) + (rng.next() % 5) as i32;
                     if best.map_or(true, |(bs, _)| score > bs) {
                         best = Some((score, *m));
                     }
