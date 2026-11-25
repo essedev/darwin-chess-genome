@@ -371,6 +371,46 @@ fn value(kind: i8) -> i32 {
     }
 }
 
+const INF: i32 = 1_000_000;
+
+fn material(p: &Pos) -> i32 {
+    let mut s = 0;
+    for &k in p.b.iter() {
+        let v = value(k.abs());
+        if k > 0 { s += v } else if k < 0 { s -= v }
+    }
+    if p.white { s } else { -s }
+}
+
+fn negamax(p: &Pos, depth: u32, mut alpha: i32, beta: i32) -> i32 {
+    if depth == 0 {
+        return material(p);
+    }
+    let moves = legal_moves(p);
+    if moves.is_empty() {
+        let king = if p.white { 6i8 } else { -6i8 };
+        let ksq = p.b.iter().position(|&k| k == king);
+        return match ksq {
+            Some(s) if attacked(&p.b, s, !p.white) => -100_000 + (10 - depth as i32),
+            _ => 0,
+        };
+    }
+    let mut best = -INF;
+    for (_, q) in &moves {
+        let sc = -negamax(q, depth - 1, -beta, -alpha);
+        if sc > best {
+            best = sc;
+        }
+        if best > alpha {
+            alpha = best;
+        }
+        if alpha >= beta {
+            break;
+        }
+    }
+    best
+}
+
 struct Rng(u64);
 impl Rng {
     fn next(&mut self) -> u64 {
@@ -443,16 +483,7 @@ fn main() {
                 let moves = legal_moves(&pos);
                 let mut best: Option<(i32, Mv)> = None;
                 for (m, q) in &moves {
-                    let cap = pos.b[m.to as usize];
-                    let mover = pos.b[m.from as usize];
-                    let mut score = value(cap.abs()) + (rng.next() % 30) as i32;
-                    let mover_white = mover > 0;
-                    if attacked(&q.b, m.to as usize, !mover_white) {
-                        score -= value(mover.abs()) / 2;
-                    }
-                    if m.promo != 0 {
-                        score += value(m.promo as i8) - 100;
-                    }
+                    let score = -negamax(q, 2, -INF, INF) + (rng.next() % 4) as i32;
                     if best.map_or(true, |(bs, _)| score > bs) {
                         best = Some((score, *m));
                     }
