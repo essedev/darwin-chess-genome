@@ -383,7 +383,9 @@ impl Rng {
 
 fn eval(p: &Pos) -> i32 {
     let mut mat = 0;
+    let (mut wb, mut bb) = (0, 0);
     for (s, &k) in p.b.iter().enumerate() {
+        if k == 3 { wb += 1; } else if k == -3 { bb += 1; }
         if k != 0 {
             let mut v = value(k.abs());
             // small centre bonus for knights and bishops
@@ -399,6 +401,9 @@ fn eval(p: &Pos) -> i32 {
             mat += if k > 0 { v } else { -v };
         }
     }
+    // bishop pair bonus
+    if wb >= 2 { mat += 30; }
+    if bb >= 2 { mat -= 30; }
     if p.white { mat } else { -mat }
 }
 
