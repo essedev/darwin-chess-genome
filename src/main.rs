@@ -390,6 +390,10 @@ fn eval(p: &Pos) -> i32 {
             if (k.abs() == 2 || k.abs() == 3) && matches!(s, 27 | 28 | 35 | 36) {
                 v += 10;
             }
+            // rooks on the seventh rank (from their side) get +8
+            if k.abs() == 4 && ((k > 0 && (48..56).contains(&s)) || (k < 0 && (8..16).contains(&s))) {
+                v += 8;
+            }
             mat += if k > 0 { v } else { -v };
         }
     }
