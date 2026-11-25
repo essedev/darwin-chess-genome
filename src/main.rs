@@ -479,8 +479,8 @@ fn main() {
                 let moves = legal_moves(&pos);
                 let mut best: Option<(i32, Mv)> = None;
                 for (m, q) in &moves {
-                    // depth-2 negamax: our move, then opponent reply
-                    let score = -search(q, 1, -1_000_000, 1_000_000) + (rng.next() % 5) as i32;
+                    // depth-3 negamax: our move, opponent reply, our move
+                    let score = -search(q, 2, -1_000_000, 1_000_000) + (rng.next() % 5) as i32;
                     if best.map_or(true, |(bs, _)| score > bs) {
                         best = Some((score, *m));
                     }
