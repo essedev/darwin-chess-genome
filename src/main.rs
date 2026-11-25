@@ -418,13 +418,75 @@ fn eval(p: &Pos) -> i32 {
 }
 
 // Negamax from the side to move in p; returns score for side to move.
+// Quiescence: at leaves, keep searching captures (MVV-LVA order) so hanging pieces are seen.
+// Side in check searches all legal evasions; depth is capped to bound the tree.
+fn qsearch(p: &Pos, mut alpha: i32, beta: i32, qd: u32) -> i32 {
+    let king = if p.white { 6 } else { -6 };
+    let in_chk = match p.b.iter().position(|&x| x == king) {
+        Some(ks) => attacked(&p.b, ks, !p.white),
+        None => false,
+    };
+    if in_chk {
+        let moves = legal_moves(p);
+        if moves.is_empty() {
+            return -100_000;
+        }
+        for (_, q) in &moves {
+            let s = -qsearch(q, -beta, -alpha, qd + 1);
+            if s >= beta {
+                return s;
+            }
+            if s > alpha {
+                alpha = s;
+            }
+        }
+        return alpha;
+    }
+    let stand = eval(p);
+    if stand >= beta || qd >= 6 {
+        return stand;
+    }
+    if stand > alpha {
+        alpha = stand;
+    }
+    let mut v = Vec::with_capacity(48);
+    gen_moves(p, &mut v);
+    let mut caps: Vec<(i32, Mv)> = v
+        .into_iter()
+        .filter(|m| p.b[m.to as usize] != 0)
+        .map(|m| {
+            let key = value(p.b[m.to as usize].abs()) * 10 - value(p.b[m.from as usize].abs()) / 10;
+            (key, m)
+        })
+        .collect();
+    caps.sort_by(|a, b| b.0.cmp(&a.0));
+    let mut best = stand;
+    for (_, m) in caps {
+        let q = make(p, m);
+        if in_check_after(&q, p.white) {
+            continue;
+        }
+        let s = -qsearch(&q, -beta, -alpha, qd + 1);
+        if s > best {
+            best = s;
+        }
+        if best > alpha {
+            alpha = best;
+        }
+        if alpha >= beta {
+            break;
+        }
+    }
+    best
+}
+
 fn search(p: &Pos, depth: u32, mut alpha: i32, beta: i32) -> i32 {
+    if depth == 0 {
+        return qsearch(p, alpha, beta, 0);
+    }
     let moves = legal_moves(p);
     if moves.is_empty() {
         return if in_check_after(p, p.white) { -100_000 } else { 0 };
-    }
-    if depth == 0 {
-        return eval(p);
     }
     let mut best = -1_000_000;
     for (_, q) in &moves {
