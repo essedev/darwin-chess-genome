@@ -463,6 +463,23 @@ fn search(p: &Pos, depth: u32, mut alpha: i32, beta: i32, ctx: &mut Ctx) -> i32 
         return eval(p);
     }
     moves.sort_by_key(|(m, _)| std::cmp::Reverse(order_score(p, *m)));
+    // null-move pruning: if the side to move still fails high after passing (reduction 2),
+    // the node is cut; skipped in check and without non-pawn pieces (zugzwang risk)
+    if depth >= 3 && beta < 500_000 && !in_check_after(p, p.white) {
+        let side = if p.white { 1 } else { -1 };
+        if p.b.iter().any(|&k| k.signum() == side && (2..=5).contains(&k.abs())) {
+            let mut np = *p;
+            np.white = !p.white;
+            np.ep = -1;
+            let s = -search(&np, depth - 3, -beta, -beta + 1, ctx);
+            if ctx.aborted {
+                return 0;
+            }
+            if s >= beta {
+                return s;
+            }
+        }
+    }
     let mut best = -1_000_000;
     for (_, q) in &moves {
         let s = -search(q, depth - 1, -beta, -alpha, ctx);
