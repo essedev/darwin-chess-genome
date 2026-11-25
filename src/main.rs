@@ -399,6 +399,20 @@ fn eval(p: &Pos) -> i32 {
             mat += if k > 0 { v } else { -v };
         }
     }
+    // penalty for doubled pawns (per extra pawn on a file)
+    let mut wp = [0i32; 8];
+    let mut bp = [0i32; 8];
+    for (s, &k) in p.b.iter().enumerate() {
+        if k == 1 {
+            wp[s % 8] += 1;
+        } else if k == -1 {
+            bp[s % 8] += 1;
+        }
+    }
+    for f in 0..8 {
+        mat -= 8 * (wp[f] - 1).max(0);
+        mat += 8 * (bp[f] - 1).max(0);
+    }
     if p.white { mat } else { -mat }
 }
 
