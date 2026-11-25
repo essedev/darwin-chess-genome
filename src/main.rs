@@ -402,7 +402,9 @@ fn search(p: &Pos, depth: u32, mut alpha: i32, beta: i32) -> i32 {
         return eval(p);
     }
     let mut best = -1_000_000;
-    for (_, q) in &moves {
+    let mut ordered: Vec<(Mv, Pos)> = moves.clone();
+    ordered.sort_by_key(|(m, _)| if p.b[m.to as usize] != 0 || m.promo != 0 { 0 } else { 1 });
+    for (_, q) in &ordered {
         let s = -search(q, depth - 1, -beta, -alpha);
         if s > best {
             best = s;
