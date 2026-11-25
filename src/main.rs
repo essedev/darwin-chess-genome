@@ -442,6 +442,89 @@ fn order_score(p: &Pos, m: Mv) -> i32 {
     s
 }
 
+// Quiescence at the leaves: captures and promotions only (MVV-LVA), stand-pat when not in check;
+// when in check all legal evasions are searched. The capture depth is capped at QMAX plies.
+const QMAX: u32 = 6;
+
+fn qsearch(p: &Pos, mut alpha: i32, beta: i32, qd: u32, ctx: &mut Ctx) -> i32 {
+    ctx.nodes += 1;
+    if ctx.nodes & 1023 == 0 {
+        if let Some(l) = ctx.limit {
+            if ctx.start.elapsed() >= l {
+                ctx.aborted = true;
+            }
+        }
+    }
+    if ctx.aborted {
+        return 0;
+    }
+    if in_check_after(p, p.white) {
+        if qd >= QMAX {
+            return eval(p);
+        }
+        let mut moves = legal_moves(p);
+        if moves.is_empty() {
+            return -100_000;
+        }
+        moves.sort_by_key(|(m, _)| std::cmp::Reverse(order_score(p, *m)));
+        let mut best = -1_000_000;
+        for (_, q) in &moves {
+            let s = -qsearch(q, -beta, -alpha, qd + 1, ctx);
+            if ctx.aborted {
+                return 0;
+            }
+            if s > best {
+                best = s;
+            }
+            if best > alpha {
+                alpha = best;
+            }
+            if alpha >= beta {
+                break;
+            }
+        }
+        return best;
+    }
+    let stand = eval(p);
+    if stand >= beta || qd >= QMAX {
+        return stand;
+    }
+    if stand > alpha {
+        alpha = stand;
+    }
+    let mut v = Vec::with_capacity(48);
+    gen_moves(p, &mut v);
+    let mut caps: Vec<Mv> = v
+        .into_iter()
+        .filter(|m| {
+            let ep_cap = p.b[m.from as usize].abs() == 1 && m.from % 8 != m.to % 8 && p.b[m.to as usize] == 0;
+            m.promo != 0 || p.b[m.to as usize] != 0 || ep_cap
+        })
+        .collect();
+    caps.sort_by_key(|m| std::cmp::Reverse(order_score(p, *m)));
+    let mut best = stand;
+    for m in caps {
+        let q = make(p, m);
+        if in_check_after(&q, p.white) {
+            continue;
+        }
+        let s = -qsearch(&q, -beta, -alpha, qd + 1, ctx);
+        if ctx.aborted {
+            return 0;
+        }
+        if s > best {
+            best = s;
+        }
+        if best > alpha {
+            alpha = best;
+        }
+        if alpha >= beta {
+            break;
+        }
+    }
+    best
+}
+
 // Negamax from the side to move in p; returns score for side to move.
 fn search(p: &Pos, depth: u32, mut alpha: i32, beta: i32, ctx: &mut Ctx) -> i32 {
     ctx.nodes += 1;
@@ -455,12 +538,12 @@ fn search(p: &Pos, depth: u32, mut alpha: i32, beta: i32, ctx: &mut Ctx) -> i32 
     if ctx.aborted {
         return 0;
     }
+    if depth == 0 {
+        return qsearch(p, alpha, beta, 0, ctx);
+    }
     let mut moves = legal_moves(p);
     if moves.is_empty() {
         return if in_check_after(p, p.white) { -100_000 } else { 0 };
-    }
-    if depth == 0 {
-        return eval(p);
     }
     moves.sort_by_key(|(m, _)| std::cmp::Reverse(order_score(p, *m)));
     let mut best = -1_000_000;
