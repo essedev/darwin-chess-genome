@@ -724,7 +724,9 @@ fn search_node(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx: &m
             let mut np = *p;
             np.white = !p.white;
             np.ep = -1;
-            let s = -search(&np, depth - 3, -beta, -beta + 1, ctx);
+            // adaptive reduction: R = 2 below depth 5, 3 for depth 5-9, 4 from 10
+            let r = 2 + depth / 5;
+            let s = -search(&np, depth - 1 - r, -beta, -beta + 1, ctx);
             if ctx.aborted {
                 return 0;
             }
