@@ -426,6 +426,9 @@ struct Ctx {
     nodes: u64,
     aborted: bool,
     tt: Vec<TTE>,
+    // history [side][from*64+to] (bounded gravity update) and killers per remaining depth
+    hist: Vec<i32>,
+    killers: Vec<[Mv; 2]>,
 }
 
 // Transposition table: one entry per slot, always replaced by the newest search.
@@ -618,9 +621,20 @@ fn search(p: &Pos, depth: u32, mut alpha: i32, beta: i32, ctx: &mut Ctx) -> i32 
     if moves.is_empty() {
         return if in_check_after(p, p.white) { -100_000 } else { 0 };
     }
+    let side_off = if p.white { 0 } else { 4096 };
+    let kd = (depth as usize).min(63);
+    let kl = ctx.killers[kd];
     moves.sort_by_key(|(m, _)| {
         let bonus = if Some(*m) == tt_mv { 1_000_000 } else { 0 };
-        std::cmp::Reverse(order_score(p, *m) + bonus)
+        let quiet = p.b[m.to as usize] == 0 && m.promo == 0;
+        let qs = if !quiet {
+            0
+        } else if *m == kl[0] || *m == kl[1] {
+            8_500
+        } else {
+            ctx.hist[side_off + m.from as usize * 64 + m.to as usize]
+        };
+        std::cmp::Reverse(order_score(p, *m) + bonus + qs)
     });
     // null-move pruning: if the side to move still fails high after passing (reduction 2),
     // the node is cut; skipped in check and without non-pawn pieces (zugzwang risk)
@@ -643,6 +657,8 @@ fn search(p: &Pos, depth: u32, mut alpha: i32, beta: i32, ctx: &mut Ctx) -> i32 
     let mut best = -1_000_000;
     let mut best_mv = Mv::default();
     let lmr_ok = depth >= 3 && !in_check_after(p, p.white);
+    let mut tried: [(u8, u8); 64] = [(0, 0); 64];
+    let mut ntried = 0usize;
     for (i, (m, q)) in moves.iter().enumerate() {
         // late move reduction: quiet moves after the first three are searched one ply shallower
         // on a null window, and again at full depth only if they beat alpha
@@ -668,7 +684,25 @@ fn search(p: &Pos, depth: u32, mut alpha: i32, beta: i32, ctx: &mut Ctx) -> i32 
             alpha = best;
         }
         if alpha >= beta {
+            if quiet {
+                // reward the cutting quiet move, penalise the quiet moves tried before it
+                let b = (depth * depth) as i32;
+                let hi = side_off + m.from as usize * 64 + m.to as usize;
+                ctx.hist[hi] += b - ctx.hist[hi] * b / 4096;
+                for &(f, t) in &tried[..ntried] {
+                    let hj = side_off + f as usize * 64 + t as usize;
+                    ctx.hist[hj] += -b - ctx.hist[hj] * b / 4096;
+                }
+                if ctx.killers[kd][0] != *m {
+                    ctx.killers[kd][1] = ctx.killers[kd][0];
+                    ctx.killers[kd][0] = *m;
+                }
+            }
             break;
+        }
+        if quiet && ntried < 64 {
+            tried[ntried] = (m.from, m.to);
+            ntried += 1;
         }
     }
     let flag = if best <= orig_alpha {
@@ -766,7 +800,7 @@ fn main() {
             }
             "go" => {
                 let (limit, maxd) = parse_go(&toks, pos.white);
-                let mut ctx = Ctx { start: Instant::now(), limit: None, nodes: 0, aborted: false, tt: vec![TTE::default(); 1 << TT_BITS] };
+                let mut ctx = Ctx { start: Instant::now(), limit: None, nodes: 0, aborted: false, tt: vec![TTE::default(); 1 << TT_BITS], hist: vec![0; 8192], killers: vec![[Mv::default(); 2]; 64] };
                 let mut order = legal_moves(&pos);
                 order.sort_by_key(|(m, _)| std::cmp::Reverse(order_score(&pos, *m)));
                 let mut best_mv: Option<Mv> = order.first().map(|(m, _)| *m);
