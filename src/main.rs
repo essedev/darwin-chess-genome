@@ -441,6 +441,33 @@ fn eval(p: &Pos) -> i32 {
             mat += if k > 0 { v } else { -v };
         }
     }
+    // passed pawns: no enemy pawn on the same or adjacent files ahead of it
+    for (s, &k) in p.b.iter().enumerate() {
+        if k.abs() != 1 {
+            continue;
+        }
+        let (r, f) = ((s / 8) as i32, (s % 8) as i32);
+        let mut passed = true;
+        for (t, &q) in p.b.iter().enumerate() {
+            if q.abs() != 1 || q == k {
+                continue;
+            }
+            let (rr, ff) = ((t / 8) as i32, (t % 8) as i32);
+            if (ff - f).abs() > 1 {
+                continue;
+            }
+            if (k > 0 && rr > r) || (k < 0 && rr < r) {
+                passed = false;
+                break;
+            }
+        }
+        if passed {
+            let steps = if k > 0 { r - 1 } else { 6 - r }.clamp(0, 6) as usize;
+            let b = [0, 5, 10, 20, 35, 60, 100][steps];
+            pst_mg += if k > 0 { b } else { -b };
+            pst_eg += if k > 0 { b * 3 / 2 } else { -b * 3 / 2 };
+        }
+    }
     let ph = phase.min(24);
     mat += (pst_mg * ph + pst_eg * (24 - ph)) / 24;
     if p.white { mat } else { -mat }
