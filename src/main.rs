@@ -824,6 +824,8 @@ fn main() {
     let mut pos = parse_fen(START_FEN).unwrap();
     let mut game_keys: Vec<u64> = vec![hash(&pos)];
     let mut rng = Rng(0x9E3779B97F4A7C15);
+    // transposition table kept across moves of a game (cleared on ucinewgame)
+    let mut tt: Vec<TTE> = vec![TTE::default(); 1 << TT_BITS];
     let stdout = io::stdout();
     let mut out = stdout.lock();
     for line in io::stdin().lock().lines() {
@@ -844,6 +846,7 @@ fn main() {
             }
             "ucinewgame" => {
                 pos = parse_fen(START_FEN).unwrap();
+                tt.iter_mut().for_each(|e| *e = TTE::default());
             }
             "position" => {
                 let mut idx = 1;
@@ -884,7 +887,7 @@ fn main() {
             }
             "go" => {
                 let (limit, maxd) = parse_go(&toks, pos.white);
-                let mut ctx = Ctx { start: Instant::now(), limit: None, nodes: 0, aborted: false, tt: vec![TTE::default(); 1 << TT_BITS], hist: vec![0; 8192], killers: vec![[Mv::default(); 2]; 64], path: game_keys.clone() };
+                let mut ctx = Ctx { start: Instant::now(), limit: None, nodes: 0, aborted: false, tt: std::mem::take(&mut tt), hist: vec![0; 8192], killers: vec![[Mv::default(); 2]; 64], path: game_keys.clone() };
                 let mut order = legal_moves(&pos);
                 order.sort_by_key(|(m, _)| std::cmp::Reverse(order_score(&pos, *m)));
                 let mut best_mv: Option<Mv> = order.first().map(|(m, _)| *m);
@@ -925,6 +928,7 @@ fn main() {
                         best_mv = Some(m);
                     }
                 }
+                tt = std::mem::take(&mut ctx.tt);
                 match best_mv {
                     Some(m) => writeln!(out, "bestmove {}", mv_str(m)).ok(),
                     None => writeln!(out, "bestmove 0000").ok(),
