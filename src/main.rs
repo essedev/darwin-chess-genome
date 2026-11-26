@@ -784,7 +784,7 @@ fn parse_go(toks: &[&str], white: bool) -> (Option<Duration>, u32) {
         (get("btime"), get("binc"))
     };
     if let Some(t) = my {
-        let ms = (t / 30 + inc.unwrap_or(0) / 2).min(t / 4).max(1);
+        let ms = (t / 20 + inc.unwrap_or(0) * 3 / 4).min(t / 4).max(1);
         return (Some(Duration::from_millis(ms)), depth_cmd.unwrap_or(MAXD));
     }
     (None, depth_cmd.unwrap_or(4))
