@@ -441,6 +441,36 @@ fn eval(p: &Pos) -> i32 {
             mat += if k > 0 { v } else { -v };
         }
     }
+    // passed pawns: no enemy pawn on the same or adjacent files ahead of it
+    // (per-file most advanced enemy pawn, computed once)
+    let mut max_b = [-1i32; 8]; // highest rank of a black pawn on each file
+    let mut min_w = [8i32; 8]; // lowest rank of a white pawn on each file
+    for (s, &k) in p.b.iter().enumerate() {
+        if k == -1 {
+            max_b[s % 8] = max_b[s % 8].max((s / 8) as i32);
+        } else if k == 1 {
+            min_w[s % 8] = min_w[s % 8].min((s / 8) as i32);
+        }
+    }
+    for (s, &k) in p.b.iter().enumerate() {
+        if k.abs() != 1 {
+            continue;
+        }
+        let (r, f) = ((s / 8) as i32, (s % 8) as i32);
+        let lo = (f - 1).max(0) as usize;
+        let hi = (f + 1).min(7) as usize;
+        let passed = if k > 0 {
+            (lo..=hi).all(|ff| max_b[ff] <= r)
+        } else {
+            (lo..=hi).all(|ff| min_w[ff] >= r)
+        };
+        if passed {
+            let steps = if k > 0 { r - 1 } else { 6 - r }.clamp(0, 6) as usize;
+            let b = [0, 5, 10, 20, 35, 60, 100][steps];
+            pst_mg += if k > 0 { b } else { -b };
+            pst_eg += if k > 0 { b * 3 / 2 } else { -b * 3 / 2 };
+        }
+    }
     let ph = phase.min(24);
     mat += (pst_mg * ph + pst_eg * (24 - ph)) / 24;
     if p.white { mat } else { -mat }
