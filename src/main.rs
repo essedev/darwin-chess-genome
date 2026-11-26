@@ -429,6 +429,8 @@ struct Ctx {
     // history [side][from*64+to] (bounded gravity update) and killers per remaining depth
     hist: Vec<i32>,
     killers: Vec<[Mv; 2]>,
+    // hashes of the game so far (up to the root) and of the search path
+    path: Vec<u64>,
 }
 
 // Transposition table: one entry per slot, always replaced by the newest search.
@@ -585,7 +587,30 @@ fn qsearch(p: &Pos, mut alpha: i32, beta: i32, qd: u32, ctx: &mut Ctx) -> i32 {
 }
 
 // Negamax from the side to move in p; returns score for side to move.
-fn search(p: &Pos, depth: u32, mut alpha: i32, beta: i32, ctx: &mut Ctx) -> i32 {
+// A position already on the game or search path is a draw (2-fold repetition).
+fn search(p: &Pos, depth: u32, alpha: i32, beta: i32, ctx: &mut Ctx) -> i32 {
+    ctx.nodes += 1;
+    if ctx.nodes & 1023 == 0 {
+        if let Some(l) = ctx.limit {
+            if ctx.start.elapsed() >= l {
+                ctx.aborted = true;
+            }
+        }
+    }
+    if ctx.aborted {
+        return 0;
+    }
+    let key = hash(p);
+    if ctx.path.contains(&key) {
+        return 0;
+    }
+    ctx.path.push(key);
+    let r = search_node(p, key, depth, alpha, beta, ctx);
+    ctx.path.pop();
+    r
+}
+
+fn search_node(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx: &mut Ctx) -> i32 {
     ctx.nodes += 1;
     if ctx.nodes & 1023 == 0 {
         if let Some(l) = ctx.limit {
@@ -600,7 +625,6 @@ fn search(p: &Pos, depth: u32, mut alpha: i32, beta: i32, ctx: &mut Ctx) -> i32 
     if depth == 0 {
         return qsearch(p, alpha, beta, 0, ctx);
     }
-    let key = hash(p);
     let idx = (key as usize) & ((1 << TT_BITS) - 1);
     let mut tt_mv: Option<Mv> = None;
     let e = ctx.tt[idx];
@@ -742,6 +766,7 @@ fn parse_go(toks: &[&str], white: bool) -> (Option<Duration>, u32) {
 
 fn main() {
     let mut pos = parse_fen(START_FEN).unwrap();
+    let mut game_keys: Vec<u64> = vec![hash(&pos)];
     let mut rng = Rng(0x9E3779B97F4A7C15);
     let stdout = io::stdout();
     let mut out = stdout.lock();
@@ -779,14 +804,17 @@ fn main() {
                 } else {
                     continue;
                 };
+                let mut keys = vec![hash(&p)];
                 if toks.get(idx) == Some(&"moves") {
                     for ms in &toks[idx + 1..] {
                         if let Some(m) = parse_move(&p, ms) {
                             p = make(&p, m);
+                            keys.push(hash(&p));
                         }
                     }
                 }
                 pos = p;
+                game_keys = keys;
             }
             "perft" => {
                 let depth: u32 = toks.get(1).and_then(|d| d.parse().ok()).unwrap_or(1);
@@ -800,7 +828,7 @@ fn main() {
             }
             "go" => {
                 let (limit, maxd) = parse_go(&toks, pos.white);
-                let mut ctx = Ctx { start: Instant::now(), limit: None, nodes: 0, aborted: false, tt: vec![TTE::default(); 1 << TT_BITS], hist: vec![0; 8192], killers: vec![[Mv::default(); 2]; 64] };
+                let mut ctx = Ctx { start: Instant::now(), limit: None, nodes: 0, aborted: false, tt: vec![TTE::default(); 1 << TT_BITS], hist: vec![0; 8192], killers: vec![[Mv::default(); 2]; 64], path: game_keys.clone() };
                 let mut order = legal_moves(&pos);
                 order.sort_by_key(|(m, _)| std::cmp::Reverse(order_score(&pos, *m)));
                 let mut best_mv: Option<Mv> = order.first().map(|(m, _)| *m);
