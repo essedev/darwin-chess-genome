@@ -625,8 +625,21 @@ fn search(p: &Pos, depth: u32, mut alpha: i32, beta: i32, ctx: &mut Ctx) -> i32 
     let orig_alpha = alpha;
     let mut best = -1_000_000;
     let mut best_mv = Mv::default();
-    for (m, q) in &moves {
-        let s = -search(q, depth - 1, -beta, -alpha, ctx);
+    let lmr_ok = depth >= 3 && !in_check_after(p, p.white);
+    for (i, (m, q)) in moves.iter().enumerate() {
+        // late move reduction: quiet moves after the first three are searched one ply shallower
+        // on a null window, and again at full depth only if they beat alpha
+        let quiet = p.b[m.to as usize] == 0 && m.promo == 0;
+        let s = if i >= 3 && lmr_ok && quiet {
+            let r = -search(q, depth - 2, -alpha - 1, -alpha, ctx);
+            if r > alpha && !ctx.aborted {
+                -search(q, depth - 1, -beta, -alpha, ctx)
+            } else {
+                r
+            }
+        } else {
+            -search(q, depth - 1, -beta, -alpha, ctx)
+        };
         if ctx.aborted {
             return 0;
         }
