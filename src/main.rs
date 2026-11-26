@@ -397,6 +397,7 @@ const PST_MG: [[i32; 64]; 6] = [
 const KING_EG: [i32; 64] = [-50,-40,-30,-20,-20,-30,-40,-50, -30,-20,-10,0,0,-10,-20,-30, -30,-10,20,30,30,20,-10,-30, -30,-10,30,40,40,30,-10,-30, -30,-10,30,40,40,30,-10,-30, -30,-10,20,30,30,20,-10,-30, -30,-30,0,0,0,0,-30,-30, -50,-30,-30,-30,-30,-30,-30,-50];
 // game phase weight per kind (pawn, knight, bishop, rook, queen, king)
 const PHASE_W: [i32; 7] = [0, 0, 1, 1, 2, 4, 0];
+const SHIELD_W: i32 = 3;
 
 fn eval(p: &Pos) -> i32 {
     let mut mat = 0;
@@ -440,6 +441,28 @@ fn eval(p: &Pos) -> i32 {
             }
             mat += if k > 0 { v } else { -v };
         }
+    }
+    // king pawn shield: friendly pawns on the king's file and its neighbours, 1-2 ranks ahead (middlegame)
+    for sg in [1i8, -1] {
+        let ks = match p.b.iter().position(|&k| k == 6 * sg) {
+            Some(s) => s,
+            None => continue,
+        };
+        let (kr, kf) = ((ks / 8) as i32, (ks % 8) as i32);
+        let mut cnt = 0;
+        for df in -1..=1 {
+            let f2 = kf + df;
+            if !(0..8).contains(&f2) {
+                continue;
+            }
+            for dr in 1..=2 {
+                let r2 = kr + dr * sg as i32;
+                if (0..8).contains(&r2) && p.b[(r2 * 8 + f2) as usize] == sg {
+                    cnt += 1;
+                }
+            }
+        }
+        pst_mg += sg as i32 * SHIELD_W * cnt;
     }
     let ph = phase.min(24);
     mat += (pst_mg * ph + pst_eg * (24 - ph)) / 24;
