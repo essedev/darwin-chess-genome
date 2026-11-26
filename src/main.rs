@@ -398,6 +398,28 @@ const KING_EG: [i32; 64] = [-50,-40,-30,-20,-20,-30,-40,-50, -30,-20,-10,0,0,-10
 // game phase weight per kind (pawn, knight, bishop, rook, queen, king)
 const PHASE_W: [i32; 7] = [0, 0, 1, 1, 2, 4, 0];
 
+// number of squares a sliding piece on s can move to (stops at own pieces, includes enemy captures)
+fn slide_count(b: &[i8; 64], s: usize, dirs: &[(i32, i32)]) -> i32 {
+    let me = b[s].signum();
+    let (r, f) = ((s / 8) as i32, (s % 8) as i32);
+    let mut n = 0;
+    for &(dx, dy) in dirs {
+        let (mut x, mut y) = (f + dx, r + dy);
+        while let Some(t) = on(x, y) {
+            if b[t].signum() == me {
+                break;
+            }
+            n += 1;
+            if b[t] != 0 {
+                break;
+            }
+            x += dx;
+            y += dy;
+        }
+    }
+    n
+}
+
 fn eval(p: &Pos) -> i32 {
     let mut mat = 0;
     // files with no pawns of either colour (for rook open-file bonus)
@@ -473,6 +495,28 @@ fn eval(p: &Pos) -> i32 {
     }
     let ph = phase.min(24);
     mat += (pst_mg * ph + pst_eg * (24 - ph)) / 24;
+    // mobility: squares reachable by knights and bishops (not onto own pieces)
+    let mut mob = 0i32;
+    for (s, &k) in p.b.iter().enumerate() {
+        let sg = k.signum() as i32;
+        let (r, f) = ((s / 8) as i32, (s % 8) as i32);
+        match k.abs() {
+            2 => {
+                let mut n = 0;
+                for (dx, dy) in KN {
+                    if let Some(t) = on(f + dx, r + dy) {
+                        if p.b[t].signum() != k.signum() {
+                            n += 1;
+                        }
+                    }
+                }
+                mob += sg * 4 * (n - 4);
+            }
+            3 => mob += sg * 3 * (slide_count(&p.b, s, &DIAG) - 7),
+            _ => {}
+        }
+    }
+    mat += mob;
     if p.white { mat } else { -mat }
 }
 
