@@ -501,11 +501,22 @@ fn order_score(p: &Pos, m: Mv) -> i32 {
     s
 }
 
+// Mate scores are MATE - ply (side to move mated) and are stored in the TT relative to the node.
+const MATE: i32 = 100_000;
+
+fn to_tt(s: i32, ply: i32) -> i32 {
+    if s > MATE - 1000 { s + ply } else if s < -(MATE - 1000) { s - ply } else { s }
+}
+
+fn from_tt(s: i32, ply: i32) -> i32 {
+    if s > MATE - 1000 { s - ply } else if s < -(MATE - 1000) { s + ply } else { s }
+}
+
 // Quiescence at the leaves: captures and promotions only (MVV-LVA), stand-pat when not in check;
 // when in check all legal evasions are searched. The capture depth is capped at QMAX plies.
 const QMAX: u32 = 6;
 
-fn qsearch(p: &Pos, mut alpha: i32, beta: i32, qd: u32, ctx: &mut Ctx) -> i32 {
+fn qsearch(p: &Pos, mut alpha: i32, beta: i32, qd: u32, ply: i32, ctx: &mut Ctx) -> i32 {
     ctx.nodes += 1;
     if ctx.nodes & 1023 == 0 {
         if let Some(l) = ctx.limit {
@@ -523,12 +534,12 @@ fn qsearch(p: &Pos, mut alpha: i32, beta: i32, qd: u32, ctx: &mut Ctx) -> i32 {
         }
         let mut moves = legal_moves(p);
         if moves.is_empty() {
-            return -100_000;
+            return -(MATE - ply);
         }
         moves.sort_by_key(|(m, _)| std::cmp::Reverse(order_score(p, *m)));
         let mut best = -1_000_000;
         for (_, q) in &moves {
-            let s = -qsearch(q, -beta, -alpha, qd + 1, ctx);
+            let s = -qsearch(q, -beta, -alpha, qd + 1, ply + 1, ctx);
             if ctx.aborted {
                 return 0;
             }
@@ -567,7 +578,7 @@ fn qsearch(p: &Pos, mut alpha: i32, beta: i32, qd: u32, ctx: &mut Ctx) -> i32 {
         if in_check_after(&q, p.white) {
             continue;
         }
-        let s = -qsearch(&q, -beta, -alpha, qd + 1, ctx);
+        let s = -qsearch(&q, -beta, -alpha, qd + 1, ply + 1, ctx);
         if ctx.aborted {
             return 0;
         }
@@ -585,7 +596,7 @@ fn qsearch(p: &Pos, mut alpha: i32, beta: i32, qd: u32, ctx: &mut Ctx) -> i32 {
 }
 
 // Negamax from the side to move in p; returns score for side to move.
-fn search(p: &Pos, depth: u32, mut alpha: i32, beta: i32, ctx: &mut Ctx) -> i32 {
+fn search(p: &Pos, depth: u32, mut alpha: i32, beta: i32, ply: i32, ctx: &mut Ctx) -> i32 {
     ctx.nodes += 1;
     if ctx.nodes & 1023 == 0 {
         if let Some(l) = ctx.limit {
@@ -598,7 +609,7 @@ fn search(p: &Pos, depth: u32, mut alpha: i32, beta: i32, ctx: &mut Ctx) -> i32 
         return 0;
     }
     if depth == 0 {
-        return qsearch(p, alpha, beta, 0, ctx);
+        return qsearch(p, alpha, beta, 0, ply, ctx);
     }
     let key = hash(p);
     let idx = (key as usize) & ((1 << TT_BITS) - 1);
@@ -608,18 +619,19 @@ fn search(p: &Pos, depth: u32, mut alpha: i32, beta: i32, ctx: &mut Ctx) -> i32 
         if e.mv.from != e.mv.to {
             tt_mv = Some(e.mv);
         }
+        let es = from_tt(e.score, ply);
         if e.depth as u32 >= depth {
             match e.flag {
-                EXACT => return e.score,
-                LOWER if e.score >= beta => return e.score,
-                UPPER if e.score <= alpha => return e.score,
+                EXACT => return es,
+                LOWER if es >= beta => return es,
+                UPPER if es <= alpha => return es,
                 _ => {}
             }
         }
     }
     let mut moves = legal_moves(p);
     if moves.is_empty() {
-        return if in_check_after(p, p.white) { -100_000 } else { 0 };
+        return if in_check_after(p, p.white) { -(MATE - ply) } else { 0 };
     }
     let side_off = if p.white { 0 } else { 4096 };
     let kd = (depth as usize).min(63);
@@ -644,7 +656,7 @@ fn search(p: &Pos, depth: u32, mut alpha: i32, beta: i32, ctx: &mut Ctx) -> i32 
             let mut np = *p;
             np.white = !p.white;
             np.ep = -1;
-            let s = -search(&np, depth - 3, -beta, -beta + 1, ctx);
+            let s = -search(&np, depth - 3, -beta, -beta + 1, ply + 1, ctx);
             if ctx.aborted {
                 return 0;
             }
@@ -664,14 +676,14 @@ fn search(p: &Pos, depth: u32, mut alpha: i32, beta: i32, ctx: &mut Ctx) -> i32 
         // on a null window, and again at full depth only if they beat alpha
         let quiet = p.b[m.to as usize] == 0 && m.promo == 0;
         let s = if i >= 3 && lmr_ok && quiet {
-            let r = -search(q, depth - 2, -alpha - 1, -alpha, ctx);
+            let r = -search(q, depth - 2, -alpha - 1, -alpha, ply + 1, ctx);
             if r > alpha && !ctx.aborted {
-                -search(q, depth - 1, -beta, -alpha, ctx)
+                -search(q, depth - 1, -beta, -alpha, ply + 1, ctx)
             } else {
                 r
             }
         } else {
-            -search(q, depth - 1, -beta, -alpha, ctx)
+            -search(q, depth - 1, -beta, -alpha, ply + 1, ctx)
         };
         if ctx.aborted {
             return 0;
@@ -712,7 +724,7 @@ fn search(p: &Pos, depth: u32, mut alpha: i32, beta: i32, ctx: &mut Ctx) -> i32 
     } else {
         EXACT
     };
-    ctx.tt[idx] = TTE { key, score: best, depth: depth as i16, flag, mv: best_mv };
+    ctx.tt[idx] = TTE { key, score: to_tt(best, ply), depth: depth as i16, flag, mv: best_mv };
     best
 }
 
@@ -824,7 +836,7 @@ fn main() {
                         let noise = (rng.next() % 5) as i32;
                         // a move whose raw score is <= alpha_n - 4 cannot beat the best noisy score
                         let raw_alpha = if iter_best.is_some() { alpha_n - 4 } else { -1_000_000 };
-                        let r = -search(q, depth - 1, -1_000_000, -raw_alpha, &mut ctx);
+                        let r = -search(q, depth - 1, -1_000_000, -raw_alpha, 1, &mut ctx);
                         if ctx.aborted {
                             break;
                         }
