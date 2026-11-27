@@ -888,6 +888,7 @@ fn main() {
                 let mut order = legal_moves(&pos);
                 order.sort_by_key(|(m, _)| std::cmp::Reverse(order_score(&pos, *m)));
                 let mut best_mv: Option<Mv> = order.first().map(|(m, _)| *m);
+                let mut last_score: Option<i32> = None;
                 // iterative deepening: root move i searched with noise 0..4 as before
                 for depth in 1..=maxd {
                     // depths 1-3 always complete (fixed depth-3 behaviour); the clock applies from depth 4
@@ -902,27 +903,48 @@ fn main() {
                             order[..=i].rotate_right(1);
                         }
                     }
-                    let mut iter_best: Option<(i32, Mv)> = None;
-                    let mut alpha_n = -1_000_000;
-                    for (m, q) in &order {
-                        let noise = (rng.next() % 5) as i32;
-                        // a move whose raw score is <= alpha_n - 4 cannot beat the best noisy score
-                        let raw_alpha = if iter_best.is_some() { alpha_n - 4 } else { -1_000_000 };
-                        let r = -search(q, depth - 1, -1_000_000, -raw_alpha, &mut ctx);
+                    // aspiration window from depth 4: +-30 around the last score, widened on fail low or high
+                    let (mut lo, mut hi) = match last_score {
+                        Some(s) if depth >= 4 => (s - 30, s + 30),
+                        _ => (-1_000_000, 1_000_000),
+                    };
+                    let mut iter_best: Option<(i32, Mv)>;
+                    loop {
+                        iter_best = None;
+                        let mut alpha_n = -1_000_000;
+                        let mut best_raw = -1_000_000;
+                        for (m, q) in &order {
+                            let noise = (rng.next() % 5) as i32;
+                            // a move whose raw score is <= alpha_n - 4 cannot beat the best noisy score
+                            let raw_alpha = if iter_best.is_some() { (alpha_n - 4).max(lo) } else { lo };
+                            let r = -search(q, depth - 1, -hi, -raw_alpha, &mut ctx);
+                            if ctx.aborted {
+                                break;
+                            }
+                            best_raw = best_raw.max(r);
+                            let score = r + noise;
+                            if iter_best.map_or(true, |(bs, _)| score > bs) {
+                                iter_best = Some((score, *m));
+                                alpha_n = score;
+                            }
+                        }
                         if ctx.aborted {
                             break;
                         }
-                        let score = r + noise;
-                        if iter_best.map_or(true, |(bs, _)| score > bs) {
-                            iter_best = Some((score, *m));
-                            alpha_n = score;
+                        if best_raw <= lo && lo > -1_000_000 {
+                            lo = -1_000_000;
+                        } else if best_raw >= hi && hi < 1_000_000 {
+                            hi = 1_000_000;
+                        } else {
+                            break;
                         }
                     }
                     if ctx.aborted {
                         break;
                     }
-                    if let Some((_, m)) = iter_best {
+                    if let Some((s, m)) = iter_best {
                         best_mv = Some(m);
+                        last_score = Some(s);
                     }
                 }
                 match best_mv {
