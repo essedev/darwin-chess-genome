@@ -744,7 +744,10 @@ fn search_node(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx: &m
         // on a null window, and again at full depth only if they beat alpha
         let quiet = p.b[m.to as usize] == 0 && m.promo == 0;
         let s = if i >= 3 && lmr_ok && quiet {
-            let r = -search(q, depth - 2, -alpha - 1, -alpha, ctx);
+            // logarithmic reduction: grows with depth and move number, at least one ply
+            let red = ((depth as f64).ln() * ((i + 1) as f64).ln() / 2.0) as u32;
+            let red = red.max(1).min(depth - 2);
+            let r = -search(q, depth - 1 - red, -alpha - 1, -alpha, ctx);
             if r > alpha && !ctx.aborted {
                 -search(q, depth - 1, -beta, -alpha, ctx)
             } else {
