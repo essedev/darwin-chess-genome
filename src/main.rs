@@ -503,6 +503,36 @@ struct Ctx {
     killers: Vec<[Mv; 2]>,
     // hashes of the game so far (up to the root) and of the search path
     path: Vec<u64>,
+    // number of game hashes before the search: ply = path length minus this
+    base: usize,
+}
+
+const MATE: i32 = 100_000;
+const MATE_BOUND: i32 = 90_000;
+
+fn ply_of(ctx: &Ctx) -> i32 {
+    ctx.path.len().saturating_sub(ctx.base) as i32
+}
+
+// mate scores are stored relative to the node, so a TT hit from another ply keeps the mate distance
+fn score_to_tt(s: i32, ply: i32) -> i32 {
+    if s >= MATE_BOUND {
+        s + ply
+    } else if s <= -MATE_BOUND {
+        s - ply
+    } else {
+        s
+    }
+}
+
+fn score_from_tt(s: i32, ply: i32) -> i32 {
+    if s >= MATE_BOUND {
+        s - ply
+    } else if s <= -MATE_BOUND {
+        s + ply
+    } else {
+        s
+    }
 }
 
 // Transposition table: one entry per slot, always replaced by the newest search.
@@ -597,7 +627,7 @@ fn qsearch(p: &Pos, mut alpha: i32, beta: i32, qd: u32, ctx: &mut Ctx) -> i32 {
         }
         let mut moves = legal_moves(p);
         if moves.is_empty() {
-            return -100_000;
+            return -(MATE - ply_of(ctx));
         }
         moves.sort_by_key(|(m, _)| std::cmp::Reverse(order_score(p, *m)));
         let mut best = -1_000_000;
@@ -701,15 +731,17 @@ fn search_node(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx: &m
     let idx = (key as usize) & ((1 << TT_BITS) - 1);
     let mut tt_mv: Option<Mv> = None;
     let e = ctx.tt[idx];
+    let ply = ply_of(ctx);
     if e.flag != 0 && e.key == key {
         if e.mv.from != e.mv.to {
             tt_mv = Some(e.mv);
         }
+        let tsc = score_from_tt(e.score, ply);
         if e.depth as u32 >= depth {
             match e.flag {
-                EXACT => return e.score,
-                LOWER if e.score >= beta => return e.score,
-                UPPER if e.score <= alpha => return e.score,
+                EXACT => return tsc,
+                LOWER if tsc >= beta => return tsc,
+                UPPER if tsc <= alpha => return tsc,
                 _ => {}
             }
         }
@@ -717,7 +749,7 @@ fn search_node(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx: &m
     let in_chk = in_check_after(p, p.white);
     let mut moves = legal_moves(p);
     if moves.is_empty() {
-        return if in_chk { -100_000 } else { 0 };
+        return if in_chk { -(MATE - ply) } else { 0 };
     }
     let side_off = if p.white { 0 } else { 4096 };
     let kd = (depth as usize).min(63);
@@ -813,7 +845,7 @@ fn search_node(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx: &m
     } else {
         EXACT
     };
-    ctx.tt[idx] = TTE { key, score: best, depth: depth as i16, flag, mv: best_mv };
+    ctx.tt[idx] = TTE { key, score: score_to_tt(best, ply), depth: depth as i16, flag, mv: best_mv };
     best
 }
 
@@ -905,7 +937,7 @@ fn main() {
             }
             "go" => {
                 let (limit, maxd) = parse_go(&toks, pos.white);
-                let mut ctx = Ctx { start: Instant::now(), limit: None, nodes: 0, aborted: false, tt: vec![TTE::default(); 1 << TT_BITS], hist: vec![0; 8192], killers: vec![[Mv::default(); 2]; 64], path: game_keys.clone() };
+                let mut ctx = Ctx { start: Instant::now(), limit: None, nodes: 0, aborted: false, tt: vec![TTE::default(); 1 << TT_BITS], hist: vec![0; 8192], killers: vec![[Mv::default(); 2]; 64], path: game_keys.clone(), base: game_keys.len() };
                 let mut order = legal_moves(&pos);
                 order.sort_by_key(|(m, _)| std::cmp::Reverse(order_score(&pos, *m)));
                 let mut best_mv: Option<Mv> = order.first().map(|(m, _)| *m);
@@ -933,7 +965,7 @@ fn main() {
                         if ctx.aborted {
                             break;
                         }
-                        let score = r + noise;
+                        let score = if r.abs() >= MATE_BOUND { r } else { r + noise };
                         if iter_best.map_or(true, |(bs, _)| score > bs) {
                             iter_best = Some((score, *m));
                             alpha_n = score;
