@@ -265,13 +265,31 @@ fn in_check_after(q: &Pos, mover_white: bool) -> bool {
     }
 }
 
+// King square of the given colour, found once per node (legality checks reuse it).
+fn king_of(b: &[i8; 64], white: bool) -> Option<usize> {
+    let king = if white { 6 } else { -6 };
+    b.iter().position(|&x| x == king)
+}
+
+// Legality of move m (from the position with king square ks) after it was made as q.
+fn legal_fast(q: &Pos, m: Mv, ks: Option<usize>, mover_white: bool) -> bool {
+    match ks {
+        Some(k) => {
+            let s = if m.from as usize == k { m.to as usize } else { k };
+            !attacked(&q.b, s, !mover_white)
+        }
+        None => true,
+    }
+}
+
 fn legal_moves(p: &Pos) -> Vec<(Mv, Pos)> {
     let mut v = Vec::with_capacity(48);
     gen_moves(p, &mut v);
     let mut out = Vec::with_capacity(v.len());
+    let ks = king_of(&p.b, p.white);
     for m in v {
         let q = make(p, m);
-        if !in_check_after(&q, p.white) {
+        if legal_fast(&q, m, ks, p.white) {
             out.push((m, q));
         }
     }
@@ -399,77 +417,75 @@ const KING_EG: [i32; 64] = [-50,-40,-30,-20,-20,-30,-40,-50, -30,-20,-10,0,0,-10
 const PHASE_W: [i32; 7] = [0, 0, 1, 1, 2, 4, 0];
 
 fn eval(p: &Pos) -> i32 {
-    let mut mat = 0;
-    // files with no pawns of either colour (for rook open-file bonus)
+    // pass 1: pawn files, and per file the most advanced black pawn and the least advanced white pawn
+    // (for the rook open-file bonus and the passed-pawn test)
     let mut pawn_file = [false; 8];
+    let mut max_b = [-1i32; 8]; // highest rank of a black pawn on each file
+    let mut min_w = [8i32; 8]; // lowest rank of a white pawn on each file
     for (s, &k) in p.b.iter().enumerate() {
-        if k.abs() == 1 {
-            pawn_file[s % 8] = true;
+        if k == 1 {
+            let f = s % 8;
+            pawn_file[f] = true;
+            min_w[f] = min_w[f].min((s / 8) as i32);
+        } else if k == -1 {
+            let f = s % 8;
+            pawn_file[f] = true;
+            max_b[f] = max_b[f].max((s / 8) as i32);
         }
     }
+    // pass 2: material, piece-square tables, small bonuses and passed pawns
+    let mut mat = 0;
     let mut pst_mg = 0;
     let mut pst_eg = 0;
     let mut phase = 0;
     for (s, &k) in p.b.iter().enumerate() {
-        if k != 0 {
-            let kind = k.abs() as usize;
-            let (r, f) = (s / 8, s % 8);
-            let idx = if k > 0 { (7 - r) * 8 + f } else { r * 8 + f };
-            let sg = if k > 0 { 1 } else { -1 };
-            pst_mg += sg * PST_MG[kind - 1][idx];
-            pst_eg += sg * if kind == 6 { KING_EG[idx] } else { PST_MG[kind - 1][idx] };
-            phase += PHASE_W[kind];
-            let mut v = value(k.abs());
-            // bonus for rooks on open files
-            if k.abs() == 4 && !pawn_file[s % 8] {
-                v += 12;
-            }
-            // small centre bonus for knights and bishops
-            if (k.abs() == 2 || k.abs() == 3) && matches!(s, 27 | 28 | 35 | 36) {
-                v += 10;
-            }
-            // small bonus for knights on classical development squares (c3,f3,c6,f6)
-            if k.abs() == 2 && matches!(s, 18 | 21 | 42 | 45) {
-                v += 6;
-            }
-            // small bonus for pawns advanced toward promotion
-            if k == 1 {
-                v += 2 * ((s / 8) as i32 - 1);
-            } else if k == -1 {
-                v += 2 * (6 - (s / 8) as i32);
-            }
-            mat += if k > 0 { v } else { -v };
-        }
-    }
-    // passed pawns: no enemy pawn on the same or adjacent files ahead of it
-    // (per-file most advanced enemy pawn, computed once)
-    let mut max_b = [-1i32; 8]; // highest rank of a black pawn on each file
-    let mut min_w = [8i32; 8]; // lowest rank of a white pawn on each file
-    for (s, &k) in p.b.iter().enumerate() {
-        if k == -1 {
-            max_b[s % 8] = max_b[s % 8].max((s / 8) as i32);
-        } else if k == 1 {
-            min_w[s % 8] = min_w[s % 8].min((s / 8) as i32);
-        }
-    }
-    for (s, &k) in p.b.iter().enumerate() {
-        if k.abs() != 1 {
+        if k == 0 {
             continue;
         }
-        let (r, f) = ((s / 8) as i32, (s % 8) as i32);
-        let lo = (f - 1).max(0) as usize;
-        let hi = (f + 1).min(7) as usize;
-        let passed = if k > 0 {
-            (lo..=hi).all(|ff| max_b[ff] <= r)
-        } else {
-            (lo..=hi).all(|ff| min_w[ff] >= r)
-        };
-        if passed {
-            let steps = if k > 0 { r - 1 } else { 6 - r }.clamp(0, 6) as usize;
-            let b = [0, 5, 10, 20, 35, 60, 100][steps];
-            pst_mg += if k > 0 { b } else { -b };
-            pst_eg += if k > 0 { b * 3 / 2 } else { -b * 3 / 2 };
+        let kind = k.abs() as usize;
+        let (r, f) = (s / 8, s % 8);
+        let idx = if k > 0 { (7 - r) * 8 + f } else { r * 8 + f };
+        let sg = if k > 0 { 1 } else { -1 };
+        pst_mg += sg * PST_MG[kind - 1][idx];
+        pst_eg += sg * if kind == 6 { KING_EG[idx] } else { PST_MG[kind - 1][idx] };
+        phase += PHASE_W[kind];
+        let mut v = value(k.abs());
+        // bonus for rooks on open files
+        if kind == 4 && !pawn_file[f] {
+            v += 12;
         }
+        // small centre bonus for knights and bishops
+        if (kind == 2 || kind == 3) && matches!(s, 27 | 28 | 35 | 36) {
+            v += 10;
+        }
+        // small bonus for knights on classical development squares (c3,f3,c6,f6)
+        if kind == 2 && matches!(s, 18 | 21 | 42 | 45) {
+            v += 6;
+        }
+        if kind == 1 {
+            // small bonus for pawns advanced toward promotion
+            if k == 1 {
+                v += 2 * (r as i32 - 1);
+            } else {
+                v += 2 * (6 - r as i32);
+            }
+            // passed pawns: no enemy pawn on the same or adjacent files ahead of it
+            let (ri, fi) = (r as i32, f as i32);
+            let lo = (fi - 1).max(0) as usize;
+            let hi = (fi + 1).min(7) as usize;
+            let passed = if k > 0 {
+                (lo..=hi).all(|ff| max_b[ff] <= ri)
+            } else {
+                (lo..=hi).all(|ff| min_w[ff] >= ri)
+            };
+            if passed {
+                let steps = if k > 0 { ri - 1 } else { 6 - ri }.clamp(0, 6) as usize;
+                let b = [0, 5, 10, 20, 35, 60, 100][steps];
+                pst_mg += if k > 0 { b } else { -b };
+                pst_eg += if k > 0 { b * 3 / 2 } else { -b * 3 / 2 };
+            }
+        }
+        mat += if k > 0 { v } else { -v };
     }
     let ph = phase.min(24);
     mat += (pst_mg * ph + pst_eg * (24 - ph)) / 24;
@@ -620,9 +636,10 @@ fn qsearch(p: &Pos, mut alpha: i32, beta: i32, qd: u32, ctx: &mut Ctx) -> i32 {
         .collect();
     caps.sort_by_key(|m| std::cmp::Reverse(order_score(p, *m)));
     let mut best = stand;
+    let ks = king_of(&p.b, p.white);
     for m in caps {
         let q = make(p, m);
-        if in_check_after(&q, p.white) {
+        if !legal_fast(&q, m, ks, p.white) {
             continue;
         }
         let s = -qsearch(&q, -beta, -alpha, qd + 1, ctx);
@@ -697,9 +714,10 @@ fn search_node(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx: &m
             }
         }
     }
+    let in_chk = in_check_after(p, p.white);
     let mut moves = legal_moves(p);
     if moves.is_empty() {
-        return if in_check_after(p, p.white) { -100_000 } else { 0 };
+        return if in_chk { -100_000 } else { 0 };
     }
     let side_off = if p.white { 0 } else { 4096 };
     let kd = (depth as usize).min(63);
@@ -718,7 +736,7 @@ fn search_node(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx: &m
     });
     // null-move pruning: if the side to move still fails high after passing (reduction 2),
     // the node is cut; skipped in check and without non-pawn pieces (zugzwang risk)
-    if depth >= 3 && beta < 500_000 && !in_check_after(p, p.white) {
+    if depth >= 3 && beta < 500_000 && !in_chk {
         let side = if p.white { 1 } else { -1 };
         if p.b.iter().any(|&k| k.signum() == side && (2..=5).contains(&k.abs())) {
             let mut np = *p;
@@ -736,7 +754,7 @@ fn search_node(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx: &m
     let orig_alpha = alpha;
     let mut best = -1_000_000;
     let mut best_mv = Mv::default();
-    let lmr_ok = depth >= 3 && !in_check_after(p, p.white);
+    let lmr_ok = depth >= 3 && !in_chk;
     let mut tried: [(u8, u8); 64] = [(0, 0); 64];
     let mut ntried = 0usize;
     for (i, (m, q)) in moves.iter().enumerate() {
