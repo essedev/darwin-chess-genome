@@ -422,7 +422,15 @@ fn eval(p: &Pos) -> i32 {
     let mut pawn_file = [false; 8];
     let mut max_b = [-1i32; 8]; // highest rank of a black pawn on each file
     let mut min_w = [8i32; 8]; // lowest rank of a white pawn on each file
-    for (s, &k) in p.b.iter().enumerate() {
+    // occupied squares, collected without a branch per square (the board is mostly full of zeros)
+    let mut occ = [0usize; 64];
+    let mut n = 0usize;
+    for s in 0..64 {
+        occ[n] = s;
+        n += (p.b[s] != 0) as usize;
+    }
+    for &s in &occ[..n] {
+        let k = p.b[s];
         if k == 1 {
             let f = s % 8;
             pawn_file[f] = true;
@@ -438,10 +446,8 @@ fn eval(p: &Pos) -> i32 {
     let mut pst_mg = 0;
     let mut pst_eg = 0;
     let mut phase = 0;
-    for (s, &k) in p.b.iter().enumerate() {
-        if k == 0 {
-            continue;
-        }
+    for &s in &occ[..n] {
+        let k = p.b[s];
         let kind = k.abs() as usize;
         let (r, f) = (s / 8, s % 8);
         let idx = if k > 0 { (7 - r) * 8 + f } else { r * 8 + f };
@@ -577,10 +583,10 @@ fn zkeys() -> &'static [[u64; 64]; 13] {
 fn hash(p: &Pos) -> u64 {
     let k = zkeys();
     let mut h: u64 = 0;
-    for (s, &pc) in p.b.iter().enumerate() {
-        if pc != 0 {
-            h ^= k[(pc + 6) as usize][s];
-        }
+    // branch-free walk over the squares: xor in the key of each occupied square
+    for s in 0..64 {
+        let pc = p.b[s];
+        h ^= if pc != 0 { k[(pc + 6) as usize][s] } else { 0 };
     }
     if !p.white {
         h ^= 0x5851_F42D_4C95_7F2D;
