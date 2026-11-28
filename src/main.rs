@@ -793,6 +793,11 @@ fn search_node(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx: &m
         // late move reduction: quiet moves after the first three are searched one ply shallower
         // on a null window, and again at full depth only if they beat alpha
         let quiet = p.b[m.to as usize] == 0 && m.promo == 0;
+        // late move pruning: at depth 1-2, quiet moves far down the ordering are skipped
+        // (never the first moves, so best is always set)
+        if quiet && !in_chk && depth <= 2 && i >= 6 + 4 * (depth * depth) as usize {
+            continue;
+        }
         let s = if i >= 3 && lmr_ok && quiet {
             // logarithmic reduction: grows with depth and move number, at least one ply
             let red = ((depth as f64).ln() * ((i + 1) as f64).ln() / 2.0) as u32;
