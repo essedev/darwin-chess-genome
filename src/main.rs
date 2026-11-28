@@ -730,7 +730,8 @@ fn search_node(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx: &m
     }
     let idx = (key as usize) & ((1 << TT_BITS) - 1);
     let mut tt_mv: Option<Mv> = None;
-    let e = ctx.tt[idx];
+    let idx2 = idx ^ 1;
+    let e = if ctx.tt[idx].key == key && ctx.tt[idx].flag != 0 { ctx.tt[idx] } else { ctx.tt[idx2] };
     let ply = ply_of(ctx);
     if e.flag != 0 && e.key == key {
         if e.mv.from != e.mv.to {
@@ -845,7 +846,19 @@ fn search_node(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx: &m
     } else {
         EXACT
     };
-    ctx.tt[idx] = TTE { key, score: score_to_tt(best, ply), depth: depth as i16, flag, mv: best_mv };
+    // two-slot bucket: same key or empty slot first, else replace the shallower entry
+    let ne = TTE { key, score: score_to_tt(best, ply), depth: depth as i16, flag, mv: best_mv };
+    let (a, b) = (ctx.tt[idx], ctx.tt[idx2]);
+    let slot = if a.flag == 0 || a.key == key {
+        idx
+    } else if b.flag == 0 || b.key == key {
+        idx2
+    } else if a.depth <= b.depth {
+        idx
+    } else {
+        idx2
+    };
+    ctx.tt[slot] = ne;
     best
 }
 
