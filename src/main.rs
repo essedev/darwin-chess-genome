@@ -414,6 +414,7 @@ const PST_MG: [[i32; 64]; 6] = [
 ];
 const KING_EG: [i32; 64] = [-50,-40,-30,-20,-20,-30,-40,-50, -30,-20,-10,0,0,-10,-20,-30, -30,-10,20,30,30,20,-10,-30, -30,-10,30,40,40,30,-10,-30, -30,-10,30,40,40,30,-10,-30, -30,-10,20,30,30,20,-10,-30, -30,-30,0,0,0,0,-30,-30, -50,-30,-30,-30,-30,-30,-30,-50];
 // game phase weight per kind (pawn, knight, bishop, rook, queen, king)
+const ISO_PEN: i32 = 10;
 const PHASE_W: [i32; 7] = [0, 0, 1, 1, 2, 4, 0];
 
 fn eval(p: &Pos) -> i32 {
@@ -422,14 +423,18 @@ fn eval(p: &Pos) -> i32 {
     let mut pawn_file = [false; 8];
     let mut max_b = [-1i32; 8]; // highest rank of a black pawn on each file
     let mut min_w = [8i32; 8]; // lowest rank of a white pawn on each file
+    let mut cnt_w = [0u8; 8]; // white pawns per file
+    let mut cnt_b = [0u8; 8]; // black pawns per file
     for (s, &k) in p.b.iter().enumerate() {
         if k == 1 {
             let f = s % 8;
             pawn_file[f] = true;
+            cnt_w[f] += 1;
             min_w[f] = min_w[f].min((s / 8) as i32);
         } else if k == -1 {
             let f = s % 8;
             pawn_file[f] = true;
+            cnt_b[f] += 1;
             max_b[f] = max_b[f].max((s / 8) as i32);
         }
     }
@@ -473,6 +478,12 @@ fn eval(p: &Pos) -> i32 {
             let (ri, fi) = (r as i32, f as i32);
             let lo = (fi - 1).max(0) as usize;
             let hi = (fi + 1).min(7) as usize;
+            // isolated pawns: no friendly pawn on either adjacent file
+            let cnt = if k > 0 { &cnt_w } else { &cnt_b };
+            let friends = (if lo < f { cnt[lo] } else { 0 }) + (if hi > f { cnt[hi] } else { 0 });
+            if friends == 0 {
+                v -= ISO_PEN;
+            }
             let passed = if k > 0 {
                 (lo..=hi).all(|ff| max_b[ff] <= ri)
             } else {
