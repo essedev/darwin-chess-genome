@@ -422,16 +422,28 @@ fn eval(p: &Pos) -> i32 {
     let mut pawn_file = [false; 8];
     let mut max_b = [-1i32; 8]; // highest rank of a black pawn on each file
     let mut min_w = [8i32; 8]; // lowest rank of a white pawn on each file
+    let mut minors = 0; // knights and bishops of both sides
+    let mut heavy = false; // any pawn, rook or queen
     for (s, &k) in p.b.iter().enumerate() {
         if k == 1 {
             let f = s % 8;
             pawn_file[f] = true;
             min_w[f] = min_w[f].min((s / 8) as i32);
+            heavy = true;
         } else if k == -1 {
             let f = s % 8;
             pawn_file[f] = true;
             max_b[f] = max_b[f].max((s / 8) as i32);
+            heavy = true;
+        } else if k.abs() == 2 || k.abs() == 3 {
+            minors += 1;
+        } else if k.abs() == 4 || k.abs() == 5 {
+            heavy = true;
         }
+    }
+    // insufficient material (K v K, K+minor v K): a dead draw
+    if !heavy && minors <= 1 {
+        return 0;
     }
     // pass 2: material, piece-square tables, small bonuses and passed pawns
     let mut mat = 0;
