@@ -450,6 +450,17 @@ fn eval(p: &Pos) -> i32 {
         pst_eg += sg * if kind == 6 { KING_EG[idx] } else { PST_MG[kind - 1][idx] };
         phase += PHASE_W[kind];
         let mut v = value(k.abs());
+        // threat: a minor, rook or queen attacked by an enemy pawn loses a penalty
+        if (2..=5).contains(&kind) {
+            let hit = if k > 0 {
+                (r < 7 && f > 0 && p.b[s + 7] == -1) || (r < 7 && f < 7 && p.b[s + 9] == -1)
+            } else {
+                (r > 0 && f < 7 && p.b[s - 7] == 1) || (r > 0 && f > 0 && p.b[s - 9] == 1)
+            };
+            if hit {
+                v -= match kind { 2 | 3 => 30, 4 => 50, _ => 80 };
+            }
+        }
         // bonus for rooks on open files
         if kind == 4 && !pawn_file[f] {
             v += 12;
