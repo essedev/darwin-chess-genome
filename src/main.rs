@@ -493,6 +493,10 @@ fn eval(p: &Pos) -> i32 {
 }
 
 struct Ctx {
+    // countermove heuristic: move that last refuted (piece, to) of the previous move; `last` is the
+    // (piece+6)*64+to key of the move that led to the current node (0 = none)
+    cm: Vec<Mv>,
+    last: usize,
     start: Instant,
     limit: Option<Duration>,
     nodes: u64,
@@ -754,6 +758,8 @@ fn search_node(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx: &m
     let side_off = if p.white { 0 } else { 4096 };
     let kd = (depth as usize).min(63);
     let kl = ctx.killers[kd];
+    let prev = ctx.last;
+    let cm_mv = ctx.cm[prev];
     moves.sort_by_key(|(m, _)| {
         let bonus = if Some(*m) == tt_mv { 1_000_000 } else { 0 };
         let quiet = p.b[m.to as usize] == 0 && m.promo == 0;
@@ -761,6 +767,8 @@ fn search_node(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx: &m
             0
         } else if *m == kl[0] || *m == kl[1] {
             8_500
+        } else if *m == cm_mv {
+            8_400
         } else {
             ctx.hist[side_off + m.from as usize * 64 + m.to as usize]
         };
@@ -774,6 +782,7 @@ fn search_node(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx: &m
             let mut np = *p;
             np.white = !p.white;
             np.ep = -1;
+            ctx.last = 0;
             let s = -search(&np, depth - 3, -beta, -beta + 1, ctx);
             if ctx.aborted {
                 return 0;
@@ -793,6 +802,7 @@ fn search_node(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx: &m
         // late move reduction: quiet moves after the first three are searched one ply shallower
         // on a null window, and again at full depth only if they beat alpha
         let quiet = p.b[m.to as usize] == 0 && m.promo == 0;
+        ctx.last = (p.b[m.from as usize] + 6) as usize * 64 + m.to as usize;
         let s = if i >= 3 && lmr_ok && quiet {
             // logarithmic reduction: grows with depth and move number, at least one ply
             let red = ((depth as f64).ln() * ((i + 1) as f64).ln() / 2.0) as u32;
@@ -826,6 +836,9 @@ fn search_node(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx: &m
                     let hj = side_off + f as usize * 64 + t as usize;
                     ctx.hist[hj] += -b - ctx.hist[hj] * b / 4096;
                 }
+                if quiet {
+                    ctx.cm[prev] = *m;
+                }
                 if ctx.killers[kd][0] != *m {
                     ctx.killers[kd][1] = ctx.killers[kd][0];
                     ctx.killers[kd][0] = *m;
@@ -838,6 +851,7 @@ fn search_node(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx: &m
             ntried += 1;
         }
     }
+    ctx.last = prev;
     let flag = if best <= orig_alpha {
         UPPER
     } else if best >= beta {
@@ -937,7 +951,7 @@ fn main() {
             }
             "go" => {
                 let (limit, maxd) = parse_go(&toks, pos.white);
-                let mut ctx = Ctx { start: Instant::now(), limit: None, nodes: 0, aborted: false, tt: vec![TTE::default(); 1 << TT_BITS], hist: vec![0; 8192], killers: vec![[Mv::default(); 2]; 64], path: game_keys.clone(), base: game_keys.len() };
+                let mut ctx = Ctx { cm: vec![Mv::default(); 13 * 64], last: 0, start: Instant::now(), limit: None, nodes: 0, aborted: false, tt: vec![TTE::default(); 1 << TT_BITS], hist: vec![0; 8192], killers: vec![[Mv::default(); 2]; 64], path: game_keys.clone(), base: game_keys.len() };
                 let mut order = legal_moves(&pos);
                 order.sort_by_key(|(m, _)| std::cmp::Reverse(order_score(&pos, *m)));
                 let mut best_mv: Option<Mv> = order.first().map(|(m, _)| *m);
