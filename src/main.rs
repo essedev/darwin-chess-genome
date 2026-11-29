@@ -763,7 +763,7 @@ fn search_node(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx: &m
         }
     }
     let in_chk = in_check_after(p, p.white);
-    let mut moves = legal_moves(p);
+    let moves = legal_moves(p);
     if moves.is_empty() {
         return if in_chk { -(MATE - ply) } else { 0 };
     }
@@ -788,8 +788,6 @@ fn search_node(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx: &m
         .collect();
     let mut order: Vec<usize> = (0..moves.len()).collect();
     order.sort_by_key(|&i| std::cmp::Reverse(keys[i]));
-    let sorted: Vec<(Mv, Pos)> = order.iter().map(|&i| moves[i]).collect();
-    moves = sorted;
     // singular extension: if the TT move is much better than every other move (a reduced search
     // without it fails low under a margin), it is searched one ply deeper
     let mut ext = 0;
@@ -834,7 +832,8 @@ fn search_node(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx: &m
     let lmr_ok = depth >= 3 && !in_chk;
     let mut tried: [(u8, u8); 64] = [(0, 0); 64];
     let mut ntried = 0usize;
-    for (i, (m, q)) in moves.iter().enumerate() {
+    for (i, &oi) in order.iter().enumerate() {
+        let (m, q) = &moves[oi];
         if Some(*m) == excl {
             continue;
         }
