@@ -757,18 +757,26 @@ fn search_node(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx: &m
     let side_off = if p.white { 0 } else { 4096 };
     let kd = (depth as usize).min(63);
     let kl = ctx.killers[kd];
-    moves.sort_by_key(|(m, _)| {
-        let bonus = if Some(*m) == tt_mv { 1_000_000 } else { 0 };
-        let quiet = p.b[m.to as usize] == 0 && m.promo == 0;
-        let qs = if !quiet {
-            0
-        } else if *m == kl[0] || *m == kl[1] {
-            8_500
-        } else {
-            ctx.hist[side_off + m.from as usize * 64 + m.to as usize]
-        };
-        std::cmp::Reverse(order_score(p, *m) + bonus + qs)
-    });
+    // keys are computed once per move; a stable sort of indices keeps the same order
+    let keys: Vec<i32> = moves
+        .iter()
+        .map(|(m, _)| {
+            let bonus = if Some(*m) == tt_mv { 1_000_000 } else { 0 };
+            let quiet = p.b[m.to as usize] == 0 && m.promo == 0;
+            let qs = if !quiet {
+                0
+            } else if *m == kl[0] || *m == kl[1] {
+                8_500
+            } else {
+                ctx.hist[side_off + m.from as usize * 64 + m.to as usize]
+            };
+            order_score(p, *m) + bonus + qs
+        })
+        .collect();
+    let mut order: Vec<usize> = (0..moves.len()).collect();
+    order.sort_by_key(|&i| std::cmp::Reverse(keys[i]));
+    let sorted: Vec<(Mv, Pos)> = order.iter().map(|&i| moves[i]).collect();
+    moves = sorted;
     // singular extension: if the TT move is much better than every other move (a reduced search
     // without it fails low under a margin), it is searched one ply deeper
     let mut ext = 0;
