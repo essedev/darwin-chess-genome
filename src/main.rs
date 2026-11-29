@@ -505,6 +505,8 @@ struct Ctx {
     path: Vec<u64>,
     // number of game hashes before the search: ply = path length minus this
     base: usize,
+    // move excluded at the next node only (singular extension search)
+    excl: Option<Mv>,
 }
 
 const MATE: i32 = 100_000;
@@ -714,6 +716,7 @@ fn search(p: &Pos, depth: u32, alpha: i32, beta: i32, ctx: &mut Ctx) -> i32 {
 }
 
 fn search_node(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx: &mut Ctx) -> i32 {
+    let excl = ctx.excl.take();
     ctx.nodes += 1;
     if ctx.nodes & 1023 == 0 {
         if let Some(l) = ctx.limit {
@@ -737,7 +740,7 @@ fn search_node(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx: &m
             tt_mv = Some(e.mv);
         }
         let tsc = score_from_tt(e.score, ply);
-        if e.depth as u32 >= depth {
+        if e.depth as u32 >= depth && excl.is_none() {
             match e.flag {
                 EXACT => return tsc,
                 LOWER if tsc >= beta => return tsc,
@@ -766,9 +769,30 @@ fn search_node(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx: &m
         };
         std::cmp::Reverse(order_score(p, *m) + bonus + qs)
     });
+    // singular extension: if the TT move is much better than every other move (a reduced search
+    // without it fails low under a margin), it is searched one ply deeper
+    let mut ext = 0;
+    if depth >= 7 && excl.is_none() {
+        if let Some(tm) = tt_mv {
+            if e.flag != 0 && e.key == key && e.flag != UPPER && e.depth as u32 + 3 >= depth {
+                let tsc = score_from_tt(e.score, ply);
+                if tsc.abs() < MATE_BOUND {
+                    let sbeta = tsc - 2 * depth as i32;
+                    ctx.excl = Some(tm);
+                    let s = search_node(p, key, (depth - 1) / 2, sbeta - 1, sbeta, ctx);
+                    if ctx.aborted {
+                        return 0;
+                    }
+                    if s < sbeta {
+                        ext = 1;
+                    }
+                }
+            }
+        }
+    }
     // null-move pruning: if the side to move still fails high after passing (reduction 2),
     // the node is cut; skipped in check and without non-pawn pieces (zugzwang risk)
-    if depth >= 3 && beta < 500_000 && !in_chk {
+    if depth >= 3 && beta < 500_000 && !in_chk && excl.is_none() {
         let side = if p.white { 1 } else { -1 };
         if p.b.iter().any(|&k| k.signum() == side && (2..=5).contains(&k.abs())) {
             let mut np = *p;
@@ -790,6 +814,10 @@ fn search_node(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx: &m
     let mut tried: [(u8, u8); 64] = [(0, 0); 64];
     let mut ntried = 0usize;
     for (i, (m, q)) in moves.iter().enumerate() {
+        if Some(*m) == excl {
+            continue;
+        }
+        let d1 = if ext == 1 && Some(*m) == tt_mv { depth } else { depth - 1 };
         // late move reduction: quiet moves after the first three are searched one ply shallower
         // on a null window, and again at full depth only if they beat alpha
         let quiet = p.b[m.to as usize] == 0 && m.promo == 0;
@@ -799,12 +827,12 @@ fn search_node(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx: &m
             let red = red.max(1).min(depth - 2);
             let r = -search(q, depth - 1 - red, -alpha - 1, -alpha, ctx);
             if r > alpha && !ctx.aborted {
-                -search(q, depth - 1, -beta, -alpha, ctx)
+                -search(q, d1, -beta, -alpha, ctx)
             } else {
                 r
             }
         } else {
-            -search(q, depth - 1, -beta, -alpha, ctx)
+            -search(q, d1, -beta, -alpha, ctx)
         };
         if ctx.aborted {
             return 0;
@@ -845,7 +873,9 @@ fn search_node(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx: &m
     } else {
         EXACT
     };
-    ctx.tt[idx] = TTE { key, score: score_to_tt(best, ply), depth: depth as i16, flag, mv: best_mv };
+    if excl.is_none() {
+        ctx.tt[idx] = TTE { key, score: score_to_tt(best, ply), depth: depth as i16, flag, mv: best_mv };
+    }
     best
 }
 
@@ -937,7 +967,7 @@ fn main() {
             }
             "go" => {
                 let (limit, maxd) = parse_go(&toks, pos.white);
-                let mut ctx = Ctx { start: Instant::now(), limit: None, nodes: 0, aborted: false, tt: vec![TTE::default(); 1 << TT_BITS], hist: vec![0; 8192], killers: vec![[Mv::default(); 2]; 64], path: game_keys.clone(), base: game_keys.len() };
+                let mut ctx = Ctx { start: Instant::now(), limit: None, nodes: 0, aborted: false, tt: vec![TTE::default(); 1 << TT_BITS], hist: vec![0; 8192], killers: vec![[Mv::default(); 2]; 64], path: game_keys.clone(), base: game_keys.len(), excl: None };
                 let mut order = legal_moves(&pos);
                 order.sort_by_key(|(m, _)| std::cmp::Reverse(order_score(&pos, *m)));
                 let mut best_mv: Option<Mv> = order.first().map(|(m, _)| *m);
