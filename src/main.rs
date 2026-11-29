@@ -807,6 +807,22 @@ fn search_node(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx: &m
             }
         }
     }
+    // probcut: a capture that still beats beta by a margin in a reduced search cuts the node
+    if depth >= 5 && beta.abs() < MATE_BOUND && !in_chk && excl.is_none() {
+        let rbeta = beta + 150;
+        for (m, q) in moves.iter() {
+            if p.b[m.to as usize] == 0 || m.promo != 0 {
+                continue;
+            }
+            let s = -search(q, depth - 4, -rbeta, -rbeta + 1, ctx);
+            if ctx.aborted {
+                return 0;
+            }
+            if s >= rbeta {
+                return s;
+            }
+        }
+    }
     let orig_alpha = alpha;
     let mut best = -1_000_000;
     let mut best_mv = Mv::default();
