@@ -451,8 +451,14 @@ fn eval(p: &Pos) -> i32 {
         phase += PHASE_W[kind];
         let mut v = value(k.abs());
         // bonus for rooks on open files
-        if kind == 4 && !pawn_file[f] {
-            v += 12;
+        // fully open file: 12; semi-open (no own pawn, enemy pawn ahead): 6
+        if kind == 4 {
+            let own_absent = if k > 0 { min_w[f] == 8 } else { max_b[f] == -1 };
+            if !pawn_file[f] {
+                v += 12;
+            } else if own_absent {
+                v += 6;
+            }
         }
         // small centre bonus for knights and bishops
         if (kind == 2 || kind == 3) && matches!(s, 27 | 28 | 35 | 36) {
