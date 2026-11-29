@@ -25,6 +25,7 @@ struct Pos {
     white: bool,
     castle: u8, // 1 K, 2 Q, 4 k, 8 q
     ep: i8,     // -1 none
+    h: u64,     // Zobrist hash, kept up to date by make() and the null move
 }
 
 fn on(f: i32, r: i32) -> Option<usize> {
@@ -225,26 +226,59 @@ fn castle_mask(s: usize) -> u8 {
     }
 }
 
+const HASH_SIDE: u64 = 0x5851_F42D_4C95_7F2D;
+const HASH_CASTLE: u64 = 0x9E37_79B9_7F4A_7C15;
+const HASH_EP: u64 = 0xC2B2_AE3D_27D4_EB4F;
+
+#[inline]
+fn zk(pc: i8, s: usize) -> u64 {
+    zkeys()[(pc + 6) as usize][s]
+}
+
+#[inline]
+fn hash_ep(ep: i8) -> u64 {
+    ((ep + 1) as u64).wrapping_mul(HASH_EP)
+}
+
+#[inline]
+fn hash_castle(c: u8) -> u64 {
+    (c as u64).wrapping_mul(HASH_CASTLE)
+}
+
 fn make(p: &Pos, m: Mv) -> Pos {
     let mut q = *p;
+    let mut h = p.h ^ HASH_SIDE;
     let from = m.from as usize;
     let to = m.to as usize;
     let pc = q.b[from];
     let side = pc.signum();
     let kind = pc.abs();
+    h ^= zk(pc, from);
     q.b[from] = 0;
     let cap = q.b[to];
-    if kind == 1 && to as i8 == p.ep && cap == 0 && from % 8 != to % 8 {
-        q.b[(to as i32 - 8 * side as i32) as usize] = 0;
+    if cap != 0 {
+        h ^= zk(cap, to);
     }
-    q.b[to] = if m.promo != 0 { m.promo as i8 * side } else { pc };
+    if kind == 1 && to as i8 == p.ep && cap == 0 && from % 8 != to % 8 {
+        let sq = (to as i32 - 8 * side as i32) as usize;
+        h ^= zk(q.b[sq], sq);
+        q.b[sq] = 0;
+    }
+    let np = if m.promo != 0 { m.promo as i8 * side } else { pc };
+    q.b[to] = np;
+    h ^= zk(np, to);
     if kind == 6 && (to as i32 - from as i32).abs() == 2 {
-        match to {
-            6 => { q.b[7] = 0; q.b[5] = 4; }
-            2 => { q.b[0] = 0; q.b[3] = 4; }
-            62 => { q.b[63] = 0; q.b[61] = -4; }
-            58 => { q.b[56] = 0; q.b[59] = -4; }
-            _ => {}
+        let (rf, rt, rp) = match to {
+            6 => (7, 5, 4),
+            2 => (0, 3, 4),
+            62 => (63, 61, -4),
+            58 => (56, 59, -4),
+            _ => (usize::MAX, 0, 0),
+        };
+        if rf != usize::MAX {
+            q.b[rf] = 0;
+            q.b[rt] = rp;
+            h ^= zk(rp, rf) ^ zk(rp, rt);
         }
     }
     q.ep = if kind == 1 && (to as i32 - from as i32).abs() == 16 {
@@ -254,6 +288,10 @@ fn make(p: &Pos, m: Mv) -> Pos {
     };
     q.castle &= !(castle_mask(from) | castle_mask(to));
     q.white = !p.white;
+    h ^= hash_ep(p.ep) ^ hash_ep(q.ep);
+    h ^= hash_castle(p.castle) ^ hash_castle(q.castle);
+    q.h = h;
+    debug_assert_eq!(q.h, hash_full(&q));
     q
 }
 
@@ -360,7 +398,9 @@ fn parse_fen(fen: &str) -> Option<Pos> {
         let bs = f[3].as_bytes();
         ((bs[0] - b'a') as i32 + 8 * (bs[1] - b'1') as i32) as i8
     };
-    Some(Pos { b, white, castle, ep })
+    let mut q = Pos { b, white, castle, ep, h: 0 };
+    q.h = hash_full(&q);
+    Some(q)
 }
 
 fn parse_move(p: &Pos, s: &str) -> Option<Mv> {
@@ -417,23 +457,16 @@ const KING_EG: [i32; 64] = [-50,-40,-30,-20,-20,-30,-40,-50, -30,-20,-10,0,0,-10
 const PHASE_W: [i32; 7] = [0, 0, 1, 1, 2, 4, 0];
 
 fn eval(p: &Pos) -> i32 {
-    // pass 1: pawn files, and per file the most advanced black pawn and the least advanced white pawn
-    // (for the rook open-file bonus and the passed-pawn test)
+    // one pass over the board: pawn files (for rook open files and passed pawns), material, PST,
+    // small bonuses; pawns and rooks are recorded and handled in a second pass over those lists only.
+    // All terms are sums, so the result equals the two-pass version.
     let mut pawn_file = [false; 8];
     let mut max_b = [-1i32; 8]; // highest rank of a black pawn on each file
     let mut min_w = [8i32; 8]; // lowest rank of a white pawn on each file
-    for (s, &k) in p.b.iter().enumerate() {
-        if k == 1 {
-            let f = s % 8;
-            pawn_file[f] = true;
-            min_w[f] = min_w[f].min((s / 8) as i32);
-        } else if k == -1 {
-            let f = s % 8;
-            pawn_file[f] = true;
-            max_b[f] = max_b[f].max((s / 8) as i32);
-        }
-    }
-    // pass 2: material, piece-square tables, small bonuses and passed pawns
+    let mut pawns = [0usize; 16];
+    let mut np = 0usize;
+    let mut rooks = [0usize; 32];
+    let mut nr = 0usize;
     let mut mat = 0;
     let mut pst_mg = 0;
     let mut pst_eg = 0;
@@ -450,42 +483,56 @@ fn eval(p: &Pos) -> i32 {
         pst_eg += sg * if kind == 6 { KING_EG[idx] } else { PST_MG[kind - 1][idx] };
         phase += PHASE_W[kind];
         let mut v = value(k.abs());
-        // bonus for rooks on open files
-        if kind == 4 && !pawn_file[f] {
-            v += 12;
-        }
-        // small centre bonus for knights and bishops
-        if (kind == 2 || kind == 3) && matches!(s, 27 | 28 | 35 | 36) {
-            v += 10;
-        }
-        // small bonus for knights on classical development squares (c3,f3,c6,f6)
-        if kind == 2 && matches!(s, 18 | 21 | 42 | 45) {
-            v += 6;
-        }
         if kind == 1 {
-            // small bonus for pawns advanced toward promotion
             if k == 1 {
+                min_w[f] = min_w[f].min(r as i32);
                 v += 2 * (r as i32 - 1);
             } else {
+                max_b[f] = max_b[f].max(r as i32);
                 v += 2 * (6 - r as i32);
             }
-            // passed pawns: no enemy pawn on the same or adjacent files ahead of it
-            let (ri, fi) = (r as i32, f as i32);
-            let lo = (fi - 1).max(0) as usize;
-            let hi = (fi + 1).min(7) as usize;
-            let passed = if k > 0 {
-                (lo..=hi).all(|ff| max_b[ff] <= ri)
-            } else {
-                (lo..=hi).all(|ff| min_w[ff] >= ri)
-            };
-            if passed {
-                let steps = if k > 0 { ri - 1 } else { 6 - ri }.clamp(0, 6) as usize;
-                let b = [0, 5, 10, 20, 35, 60, 100][steps];
-                pst_mg += if k > 0 { b } else { -b };
-                pst_eg += if k > 0 { b * 3 / 2 } else { -b * 3 / 2 };
+            pawn_file[f] = true;
+            pawns[np] = s;
+            np += 1;
+        } else if kind == 4 {
+            rooks[nr] = s;
+            nr += 1;
+        } else if kind == 2 || kind == 3 {
+            // small centre bonus for knights and bishops
+            if matches!(s, 27 | 28 | 35 | 36) {
+                v += 10;
+            }
+            // small bonus for knights on classical development squares (c3,f3,c6,f6)
+            if kind == 2 && matches!(s, 18 | 21 | 42 | 45) {
+                v += 6;
             }
         }
         mat += if k > 0 { v } else { -v };
+    }
+    // rooks on open files
+    for &s in &rooks[..nr] {
+        if !pawn_file[s % 8] {
+            let v = 12;
+            mat += if p.b[s] > 0 { v } else { -v };
+        }
+    }
+    // passed pawns: no enemy pawn on the same or adjacent files ahead of it
+    for &s in &pawns[..np] {
+        let k = p.b[s];
+        let (ri, fi) = ((s / 8) as i32, (s % 8) as i32);
+        let lo = (fi - 1).max(0) as usize;
+        let hi = (fi + 1).min(7) as usize;
+        let passed = if k > 0 {
+            (lo..=hi).all(|ff| max_b[ff] <= ri)
+        } else {
+            (lo..=hi).all(|ff| min_w[ff] >= ri)
+        };
+        if passed {
+            let steps = if k > 0 { ri - 1 } else { 6 - ri }.clamp(0, 6) as usize;
+            let b = [0, 5, 10, 20, 35, 60, 100][steps];
+            pst_mg += if k > 0 { b } else { -b };
+            pst_eg += if k > 0 { b * 3 / 2 } else { -b * 3 / 2 };
+        }
     }
     let ph = phase.min(24);
     mat += (pst_mg * ph + pst_eg * (24 - ph)) / 24;
@@ -577,6 +624,10 @@ fn zkeys() -> &'static [[u64; 64]; 13] {
 }
 
 fn hash(p: &Pos) -> u64 {
+    p.h
+}
+
+fn hash_full(p: &Pos) -> u64 {
     let k = zkeys();
     let mut h: u64 = 0;
     for (s, &pc) in p.b.iter().enumerate() {
@@ -804,6 +855,7 @@ fn search_node(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx: &m
         let side = if p.white { 1 } else { -1 };
         if p.b.iter().any(|&k| k.signum() == side && (2..=5).contains(&k.abs())) {
             let mut np = *p;
+            np.h = p.h ^ HASH_SIDE ^ hash_ep(p.ep) ^ hash_ep(-1);
             np.white = !p.white;
             np.ep = -1;
             let s = -search(&np, depth - 3, -beta, -beta + 1, ctx);
