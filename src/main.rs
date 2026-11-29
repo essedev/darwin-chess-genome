@@ -438,6 +438,7 @@ fn eval(p: &Pos) -> i32 {
     let mut pst_mg = 0;
     let mut pst_eg = 0;
     let mut phase = 0;
+    let mut bish = [0i32; 2]; // bishops per side (white, black)
     for (s, &k) in p.b.iter().enumerate() {
         if k == 0 {
             continue;
@@ -449,6 +450,9 @@ fn eval(p: &Pos) -> i32 {
         pst_mg += sg * PST_MG[kind - 1][idx];
         pst_eg += sg * if kind == 6 { KING_EG[idx] } else { PST_MG[kind - 1][idx] };
         phase += PHASE_W[kind];
+        if kind == 3 {
+            bish[if k > 0 { 0 } else { 1 }] += 1;
+        }
         let mut v = value(k.abs());
         // bonus for rooks on open files
         if kind == 4 && !pawn_file[f] {
@@ -486,6 +490,15 @@ fn eval(p: &Pos) -> i32 {
             }
         }
         mat += if k > 0 { v } else { -v };
+    }
+    // bishop pair bonus
+    if bish[0] >= 2 {
+        pst_mg += 30;
+        pst_eg += 40;
+    }
+    if bish[1] >= 2 {
+        pst_mg -= 30;
+        pst_eg -= 40;
     }
     let ph = phase.min(24);
     mat += (pst_mg * ph + pst_eg * (24 - ph)) / 24;
