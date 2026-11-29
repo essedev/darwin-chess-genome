@@ -838,11 +838,13 @@ fn search_node(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx: &m
         if Some(*m) == excl {
             continue;
         }
-        let d1 = if ext == 1 && Some(*m) == tt_mv { depth } else { depth - 1 };
+        // check extension: a move that leaves the opponent in check is searched one ply deeper
+        let chk = in_check_after(q, q.white);
+        let d1 = if (ext == 1 && Some(*m) == tt_mv) || chk { depth } else { depth - 1 };
         // late move reduction: quiet moves after the first three are searched one ply shallower
         // on a null window, and again at full depth only if they beat alpha
         let quiet = p.b[m.to as usize] == 0 && m.promo == 0;
-        let s = if i >= 3 && lmr_ok && quiet {
+        let s = if i >= 3 && lmr_ok && quiet && !chk {
             // logarithmic reduction: grows with depth and move number, at least one ply
             let red = ((depth as f64).ln() * ((i + 1) as f64).ln() / 2.0) as u32;
             let red = red.max(1).min(depth - 2);
