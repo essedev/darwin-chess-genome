@@ -502,7 +502,9 @@ fn eval(p: &Pos) -> i32 {
     }
     let ph = phase.min(24);
     mat += (pst_mg * ph + pst_eg * (24 - ph)) / 24;
-    if p.white { mat } else { -mat }
+    // tempo: a small bonus for the side to move
+    let tempo = 12;
+    if p.white { mat + tempo } else { -mat + tempo }
 }
 
 struct Ctx {
