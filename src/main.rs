@@ -520,6 +520,20 @@ struct Ctx {
     base: usize,
     // move excluded at the next node only (singular extension search)
     excl: Option<Mv>,
+    // continuation history [previous move code][move code] and the move code leading to each ply
+    cont: Vec<i32>,
+    pm: Vec<usize>,
+}
+
+const NC: usize = 833; // 13 piece codes * 64 squares, plus NO_MV
+const NO_MV: usize = 832;
+
+fn slot(ply: i32) -> usize {
+    (ply.max(0) as usize).min(1022)
+}
+
+fn cur_code(p: &Pos, m: &Mv) -> usize {
+    ((p.b[m.from as usize] + 6) as usize) * 64 + m.to as usize
 }
 
 const MATE: i32 = 100_000;
@@ -748,6 +762,7 @@ fn search_node(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx: &m
     let mut tt_mv: Option<Mv> = None;
     let e = ctx.tt[idx];
     let ply = ply_of(ctx);
+    let prev = if ply == 0 { NO_MV } else { ctx.pm[slot(ply)] };
     if e.flag != 0 && e.key == key {
         if e.mv.from != e.mv.to {
             tt_mv = Some(e.mv);
@@ -781,7 +796,8 @@ fn search_node(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx: &m
             } else if *m == kl[0] || *m == kl[1] {
                 8_500
             } else {
-                ctx.hist[side_off + m.from as usize * 64 + m.to as usize]
+                let c = if prev != NO_MV { ctx.cont[prev * NC + cur_code(p, m)] } else { 0 };
+                ctx.hist[side_off + m.from as usize * 64 + m.to as usize] + c
             };
             order_score(p, *m) + bonus + qs
         })
@@ -819,6 +835,7 @@ fn search_node(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx: &m
             let mut np = *p;
             np.white = !p.white;
             np.ep = -1;
+            ctx.pm[slot(ply + 1)] = NO_MV;
             let s = -search(&np, depth - 3, -beta, -beta + 1, ctx);
             if ctx.aborted {
                 return 0;
@@ -844,6 +861,7 @@ fn search_node(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx: &m
         // late move reduction: quiet moves after the first three are searched one ply shallower
         // on a null window, and again at full depth only if they beat alpha
         let quiet = p.b[m.to as usize] == 0 && m.promo == 0;
+        ctx.pm[slot(ply + 1)] = cur_code(p, m);
         let s = if i >= 3 && lmr_ok && quiet && !chk {
             // logarithmic reduction: grows with depth and move number, at least one ply
             let red = ((depth as f64).ln() * ((i + 1) as f64).ln() / 2.0) as u32;
@@ -876,6 +894,15 @@ fn search_node(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx: &m
                 for &(f, t) in &tried[..ntried] {
                     let hj = side_off + f as usize * 64 + t as usize;
                     ctx.hist[hj] += -b - ctx.hist[hj] * b / 4096;
+                }
+                if prev != NO_MV {
+                    let ci = prev * NC + cur_code(p, m);
+                    ctx.cont[ci] += b - ctx.cont[ci] * b / 4096;
+                    for &(f, t) in &tried[..ntried] {
+                        let q = &p.b[f as usize];
+                        let cj = prev * NC + ((*q + 6) as usize) * 64 + t as usize;
+                        ctx.cont[cj] += -b - ctx.cont[cj] * b / 4096;
+                    }
                 }
                 if ctx.killers[kd][0] != *m {
                     ctx.killers[kd][1] = ctx.killers[kd][0];
@@ -990,7 +1017,7 @@ fn main() {
             }
             "go" => {
                 let (limit, maxd) = parse_go(&toks, pos.white);
-                let mut ctx = Ctx { start: Instant::now(), limit: None, nodes: 0, aborted: false, tt: vec![TTE::default(); 1 << TT_BITS], hist: vec![0; 8192], killers: vec![[Mv::default(); 2]; 64], path: game_keys.clone(), base: game_keys.len(), excl: None };
+                let mut ctx = Ctx { start: Instant::now(), limit: None, nodes: 0, aborted: false, tt: vec![TTE::default(); 1 << TT_BITS], hist: vec![0; 8192], killers: vec![[Mv::default(); 2]; 64], path: game_keys.clone(), base: game_keys.len(), excl: None, cont: vec![0; NC * NC], pm: vec![NO_MV; 1024] };
                 let mut order = legal_moves(&pos);
                 order.sort_by_key(|(m, _)| std::cmp::Reverse(order_score(&pos, *m)));
                 let mut best_mv: Option<Mv> = order.first().map(|(m, _)| *m);
