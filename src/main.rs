@@ -844,18 +844,23 @@ fn search_node(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx: &m
         // late move reduction: quiet moves after the first three are searched one ply shallower
         // on a null window, and again at full depth only if they beat alpha
         let quiet = p.b[m.to as usize] == 0 && m.promo == 0;
-        let s = if i >= 3 && lmr_ok && quiet && !chk {
+        // principal variation search: the first move gets the full window, later moves a null
+        // window, and a null-window result inside (alpha, beta) is searched again at full window
+        let s = if i == 0 {
+            -search(q, d1, -beta, -alpha, ctx)
+        } else {
             // logarithmic reduction: grows with depth and move number, at least one ply
-            let red = ((depth as f64).ln() * ((i + 1) as f64).ln() / 2.0) as u32;
-            let red = red.max(1).min(depth - 2);
-            let r = -search(q, depth - 1 - red, -alpha - 1, -alpha, ctx);
-            if r > alpha && !ctx.aborted {
+            let red = if i >= 3 && lmr_ok && quiet && !chk {
+                (((depth as f64).ln() * ((i + 1) as f64).ln() / 2.0) as u32).max(1).min(depth - 2)
+            } else {
+                0
+            };
+            let r = -search(q, d1 - red, -alpha - 1, -alpha, ctx);
+            if r > alpha && !ctx.aborted && (red > 0 || r < beta) {
                 -search(q, d1, -beta, -alpha, ctx)
             } else {
                 r
             }
-        } else {
-            -search(q, d1, -beta, -alpha, ctx)
         };
         if ctx.aborted {
             return 0;
