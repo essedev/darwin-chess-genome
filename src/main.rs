@@ -35,45 +35,119 @@ fn on(f: i32, r: i32) -> Option<usize> {
     }
 }
 
-fn attacked(b: &[i8; 64], s: usize, by_white: bool) -> bool {
-    let sign: i8 = if by_white { 1 } else { -1 };
-    let f = (s % 8) as i32;
-    let r = (s / 8) as i32;
-    let pr = if by_white { r - 1 } else { r + 1 };
-    for df in [-1, 1] {
-        if let Some(t) = on(f + df, pr) {
-            if b[t] == sign * 1 {
-                return true;
+// Precomputed attack geometry: knight and king targets, pawn attackers and rays per square.
+#[derive(Clone, Copy)]
+struct AttTab {
+    kn: [[u8; 8]; 64],
+    kn_n: [u8; 64],
+    kg: [[u8; 8]; 64],
+    kg_n: [u8; 64],
+    pawn: [[[u8; 2]; 64]; 2], // [0] squares a white pawn attacks s from, [1] black
+    pawn_n: [[u8; 64]; 2],
+    ray: [[[u8; 7]; 8]; 64], // dirs 0..4 diagonal, 4..8 orthogonal
+    ray_n: [[u8; 8]; 64],
+}
+
+const fn build_att() -> AttTab {
+    let mut t = AttTab {
+        kn: [[0; 8]; 64],
+        kn_n: [0; 64],
+        kg: [[0; 8]; 64],
+        kg_n: [0; 64],
+        pawn: [[[0; 2]; 64]; 2],
+        pawn_n: [[0; 64]; 2],
+        ray: [[[0; 7]; 8]; 64],
+        ray_n: [[0; 8]; 64],
+    };
+    let mut s = 0;
+    while s < 64 {
+        let f = (s % 8) as i32;
+        let r = (s / 8) as i32;
+        let mut i = 0;
+        while i < 8 {
+            let (dx, dy) = KN[i];
+            let (x, y) = (f + dx, r + dy);
+            if x >= 0 && x < 8 && y >= 0 && y < 8 {
+                let n = t.kn_n[s] as usize;
+                t.kn[s][n] = (y * 8 + x) as u8;
+                t.kn_n[s] += 1;
             }
-        }
-    }
-    for (dx, dy) in KN {
-        if let Some(t) = on(f + dx, r + dy) {
-            if b[t] == sign * 2 {
-                return true;
+            let (dx, dy) = KG[i];
+            let (x, y) = (f + dx, r + dy);
+            if x >= 0 && x < 8 && y >= 0 && y < 8 {
+                let n = t.kg_n[s] as usize;
+                t.kg[s][n] = (y * 8 + x) as u8;
+                t.kg_n[s] += 1;
             }
+            i += 1;
         }
-    }
-    for (dx, dy) in KG {
-        if let Some(t) = on(f + dx, r + dy) {
-            if b[t] == sign * 6 {
-                return true;
-            }
-        }
-    }
-    for (dirs, pk) in [(DIAG.as_slice(), 3i8), (ORTH.as_slice(), 4i8)] {
-        for &(dx, dy) in dirs {
-            let (mut x, mut y) = (f + dx, r + dy);
-            while let Some(t) = on(x, y) {
-                let q = b[t];
-                if q != 0 {
-                    if q == sign * pk || q == sign * 5 {
-                        return true;
-                    }
-                    break;
+        let mut df = -1;
+        while df <= 1 {
+            if df != 0 {
+                // white pawns attack s from rank r-1; black pawns from rank r+1
+                let (x, y) = (f + df, r - 1);
+                if x >= 0 && x < 8 && y >= 0 && y < 8 {
+                    let n = t.pawn_n[0][s] as usize;
+                    t.pawn[0][s][n] = (y * 8 + x) as u8;
+                    t.pawn_n[0][s] += 1;
                 }
+                let (x, y) = (f + df, r + 1);
+                if x >= 0 && x < 8 && y >= 0 && y < 8 {
+                    let n = t.pawn_n[1][s] as usize;
+                    t.pawn[1][s][n] = (y * 8 + x) as u8;
+                    t.pawn_n[1][s] += 1;
+                }
+            }
+            df += 2;
+        }
+        let mut d = 0;
+        while d < 8 {
+            let (dx, dy) = if d < 4 { DIAG[d] } else { ORTH[d - 4] };
+            let (mut x, mut y) = (f + dx, r + dy);
+            while x >= 0 && x < 8 && y >= 0 && y < 8 {
+                let n = t.ray_n[s][d] as usize;
+                t.ray[s][d][n] = (y * 8 + x) as u8;
+                t.ray_n[s][d] += 1;
                 x += dx;
                 y += dy;
+            }
+            d += 1;
+        }
+        s += 1;
+    }
+    t
+}
+
+static ATT: AttTab = build_att();
+
+fn attacked(b: &[i8; 64], s: usize, by_white: bool) -> bool {
+    let sign: i8 = if by_white { 1 } else { -1 };
+    let t = &ATT;
+    let pi = if by_white { 0 } else { 1 };
+    for i in 0..t.pawn_n[pi][s] as usize {
+        if b[t.pawn[pi][s][i] as usize] == sign {
+            return true;
+        }
+    }
+    for i in 0..t.kn_n[s] as usize {
+        if b[t.kn[s][i] as usize] == sign * 2 {
+            return true;
+        }
+    }
+    for i in 0..t.kg_n[s] as usize {
+        if b[t.kg[s][i] as usize] == sign * 6 {
+            return true;
+        }
+    }
+    for d in 0..8 {
+        let pk = if d < 4 { 3i8 } else { 4i8 };
+        for i in 0..t.ray_n[s][d] as usize {
+            let q = b[t.ray[s][d][i] as usize];
+            if q != 0 {
+                if q == sign * pk || q == sign * 5 {
+                    return true;
+                }
+                break;
             }
         }
     }
@@ -187,12 +261,14 @@ fn gen_moves(p: &Pos, out: &mut Vec<Mv>) {
                 }
             }
             kind => {
-                let dirs: Vec<(i32, i32)> = match kind {
-                    3 => DIAG.to_vec(),
-                    4 => ORTH.to_vec(),
-                    _ => DIAG.iter().chain(ORTH.iter()).copied().collect(),
+                // no allocation: diagonal rays then orthogonal rays (queen order unchanged)
+                let (d1, d2): (&[(i32, i32)], &[(i32, i32)]) = match kind {
+                    3 => (&DIAG[..], &ORTH[..0]),
+                    4 => (&ORTH[..], &DIAG[..0]),
+                    _ => (&DIAG[..], &ORTH[..]),
                 };
-                for (dx, dy) in dirs {
+                for dirs in [d1, d2] {
+                for &(dx, dy) in dirs {
                     let (mut x, mut y) = (f + dx, r + dy);
                     while let Some(t) = on(x, y) {
                         let q = p.b[t];
@@ -207,6 +283,7 @@ fn gen_moves(p: &Pos, out: &mut Vec<Mv>) {
                         x += dx;
                         y += dy;
                     }
+                }
                 }
             }
         }
@@ -589,6 +666,10 @@ fn zkeys() -> &'static [[u64; 64]; 13] {
     })
 }
 
+const SIDE_KEY: u64 = 0x5851_F42D_4C95_7F2D;
+const CASTLE_K: u64 = 0x9E37_79B9_7F4A_7C15;
+const EP_K: u64 = 0xC2B2_AE3D_27D4_EB4F;
+
 fn hash(p: &Pos) -> u64 {
     let k = zkeys();
     let mut h: u64 = 0;
@@ -598,10 +679,10 @@ fn hash(p: &Pos) -> u64 {
         }
     }
     if !p.white {
-        h ^= 0x5851_F42D_4C95_7F2D;
+        h ^= SIDE_KEY;
     }
-    h ^= (p.castle as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-    h ^= ((p.ep + 1) as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
+    h ^= (p.castle as u64).wrapping_mul(CASTLE_K);
+    h ^= ((p.ep + 1) as u64).wrapping_mul(EP_K);
     h
 }
 
@@ -672,13 +753,11 @@ fn qsearch(p: &Pos, mut alpha: i32, beta: i32, qd: u32, ctx: &mut Ctx) -> i32 {
     }
     let mut v = Vec::with_capacity(48);
     gen_moves(p, &mut v);
-    let mut caps: Vec<Mv> = v
-        .into_iter()
-        .filter(|m| {
-            let ep_cap = p.b[m.from as usize].abs() == 1 && m.from % 8 != m.to % 8 && p.b[m.to as usize] == 0;
-            m.promo != 0 || p.b[m.to as usize] != 0 || ep_cap
-        })
-        .collect();
+    let mut caps = v;
+    caps.retain(|m| {
+        let ep_cap = p.b[m.from as usize].abs() == 1 && m.from % 8 != m.to % 8 && p.b[m.to as usize] == 0;
+        m.promo != 0 || p.b[m.to as usize] != 0 || ep_cap
+    });
     caps.sort_by_key(|m| std::cmp::Reverse(order_score(p, *m)));
     let mut best = stand;
     let ks = king_of(&p.b, p.white);
@@ -768,12 +847,13 @@ fn search_node(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx: &m
         return if in_chk { -(MATE - ply) } else { 0 };
     }
     let side_off = if p.white { 0 } else { 4096 };
+    let opp_k = king_of(&p.b, !p.white);
     let kd = (depth as usize).min(63);
     let kl = ctx.killers[kd];
-    // keys are computed once per move; a stable sort of indices keeps the same order
-    let keys: Vec<i32> = moves
+    // keys are computed once per move; a stable sort keeps the same order (one allocation)
+    let mut scored: Vec<(i32, Mv, Pos)> = moves
         .iter()
-        .map(|(m, _)| {
+        .map(|(m, q)| {
             let bonus = if Some(*m) == tt_mv { 1_000_000 } else { 0 };
             let quiet = p.b[m.to as usize] == 0 && m.promo == 0;
             let qs = if !quiet {
@@ -783,13 +863,10 @@ fn search_node(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx: &m
             } else {
                 ctx.hist[side_off + m.from as usize * 64 + m.to as usize]
             };
-            order_score(p, *m) + bonus + qs
+            (order_score(p, *m) + bonus + qs, *m, *q)
         })
         .collect();
-    let mut order: Vec<usize> = (0..moves.len()).collect();
-    order.sort_by_key(|&i| std::cmp::Reverse(keys[i]));
-    let sorted: Vec<(Mv, Pos)> = order.iter().map(|&i| moves[i]).collect();
-    moves = sorted;
+    scored.sort_by_key(|x| std::cmp::Reverse(x.0));
     // singular extension: if the TT move is much better than every other move (a reduced search
     // without it fails low under a margin), it is searched one ply deeper
     let mut ext = 0;
@@ -834,12 +911,15 @@ fn search_node(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx: &m
     let lmr_ok = depth >= 3 && !in_chk;
     let mut tried: [(u8, u8); 64] = [(0, 0); 64];
     let mut ntried = 0usize;
-    for (i, (m, q)) in moves.iter().enumerate() {
+    for (i, (_, m, q)) in scored.iter().enumerate() {
         if Some(*m) == excl {
             continue;
         }
         // check extension: a move that leaves the opponent in check is searched one ply deeper
-        let chk = in_check_after(q, q.white);
+        let chk = match opp_k {
+            Some(k) => attacked(&q.b, k, p.white),
+            None => false,
+        };
         let d1 = if (ext == 1 && Some(*m) == tt_mv) || chk { depth } else { depth - 1 };
         // late move reduction: quiet moves after the first three are searched one ply shallower
         // on a null window, and again at full depth only if they beat alpha
