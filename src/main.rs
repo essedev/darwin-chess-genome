@@ -763,6 +763,8 @@ fn search_node(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx: &m
         }
     }
     let in_chk = in_check_after(p, p.white);
+    // king of the side not to move: a move gives check if the mover attacks this square
+    let opp_ks = king_of(&p.b, !p.white);
     let mut moves = legal_moves(p);
     if moves.is_empty() {
         return if in_chk { -(MATE - ply) } else { 0 };
@@ -839,7 +841,10 @@ fn search_node(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx: &m
             continue;
         }
         // check extension: a move that leaves the opponent in check is searched one ply deeper
-        let chk = in_check_after(q, q.white);
+        let chk = match opp_ks {
+            Some(k) => attacked(&q.b, k, p.white),
+            None => false,
+        };
         let d1 = if (ext == 1 && Some(*m) == tt_mv) || chk { depth } else { depth - 1 };
         // late move reduction: quiet moves after the first three are searched one ply shallower
         // on a null window, and again at full depth only if they beat alpha
