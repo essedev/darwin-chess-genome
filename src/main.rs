@@ -824,7 +824,18 @@ fn search_node(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx: &m
                 return 0;
             }
             if s >= beta {
-                return s;
+                if depth < 6 {
+                    return s;
+                }
+                // verification (zugzwang check): the same node at a lower depth with null moves off
+                ctx.excl = Some(Mv::default());
+                let v = search(p, depth - 3, beta - 1, beta, ctx);
+                if ctx.aborted {
+                    return 0;
+                }
+                if v >= beta {
+                    return v;
+                }
             }
         }
     }
