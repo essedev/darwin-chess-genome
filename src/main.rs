@@ -500,6 +500,37 @@ fn eval(p: &Pos) -> i32 {
         pst_mg -= 30;
         pst_eg -= 40;
     }
+    // king pawn shield: own pawns on the three files around the king, one rank in front (middlegame term)
+    let mut ksq = [-1i32; 2];
+    for (s, &k) in p.b.iter().enumerate() {
+        if k == 6 {
+            ksq[0] = s as i32;
+        } else if k == -6 {
+            ksq[1] = s as i32;
+        }
+    }
+    for side in 0..2 {
+        if ksq[side] < 0 {
+            continue;
+        }
+        let (r, f) = (ksq[side] / 8, ksq[side] % 8);
+        let (dir, me) = if side == 0 { (1, 1i8) } else { (-1, -1i8) };
+        let rr = r + dir;
+        if !(0..8).contains(&rr) {
+            continue;
+        }
+        let mut shield = 0;
+        for ff in (f - 1).max(0)..=(f + 1).min(7) {
+            if p.b[(rr * 8 + ff) as usize] == me {
+                shield += 1;
+            }
+        }
+        if side == 0 {
+            pst_mg += 8 * shield;
+        } else {
+            pst_mg -= 8 * shield;
+        }
+    }
     let ph = phase.min(24);
     mat += (pst_mg * ph + pst_eg * (24 - ph)) / 24;
     if p.white { mat } else { -mat }
