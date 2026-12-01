@@ -605,6 +605,42 @@ fn hash(p: &Pos) -> u64 {
     h
 }
 
+// Static exchange evaluation of capture m (side to move in p): material won by the mover when both
+// sides recapture on the target square optimally (each may stop). Recaptures use pseudo-legal
+// generation; a king recapture into an attacked square is skipped.
+fn see(p: &Pos, m: Mv) -> i32 {
+    let to = m.to as usize;
+    let victim = value(p.b[to].abs());
+    let q = make(p, m);
+    if !attacked(&q.b, to, !p.white) {
+        return victim;
+    }
+    // a cheaper piece takes a dearer one: the exchange is won unless the recapture is larger still
+    let attacker = value(p.b[m.from as usize].abs());
+    if attacker <= victim {
+        return victim - attacker;
+    }
+    let mut v = Vec::with_capacity(48);
+    gen_moves(&q, &mut v);
+    let mut best = 0;
+    for r in v {
+        if r.to as usize != to || q.b[to] == 0 {
+            continue;
+        }
+        if q.b[r.from as usize].abs() == 6 {
+            let a = make(&q, r);
+            if attacked(&a.b, to, p.white) {
+                continue;
+            }
+        }
+        let g = see(&q, r);
+        if g > best {
+            best = g;
+        }
+    }
+    victim - best
+}
+
 // Capture ordering: MVV-LVA, promotions first.
 fn order_score(p: &Pos, m: Mv) -> i32 {
     let mut s = 0;
@@ -836,6 +872,10 @@ fn search_node(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx: &m
     let mut ntried = 0usize;
     for (i, (m, q)) in moves.iter().enumerate() {
         if Some(*m) == excl {
+            continue;
+        }
+        // losing captures are skipped at shallow depth (not in check, never the first move)
+        if i > 0 && depth <= 3 && !in_chk && p.b[m.to as usize] != 0 && see(p, *m) < 0 {
             continue;
         }
         // check extension: a move that leaves the opponent in check is searched one ply deeper
