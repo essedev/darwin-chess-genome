@@ -551,7 +551,7 @@ fn score_from_tt(s: i32, ply: i32) -> i32 {
 }
 
 // Transposition table: one entry per slot, always replaced by the newest search.
-const TT_BITS: u32 = 20;
+const TT_BITS: u32 = 22;
 const EXACT: u8 = 1;
 const LOWER: u8 = 2;
 const UPPER: u8 = 3;
