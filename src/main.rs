@@ -564,7 +564,7 @@ fn score_from_tt(s: i32, ply: i32) -> i32 {
 }
 
 // Transposition table: one entry per slot, always replaced by the newest search.
-const TT_BITS: u32 = 22;
+const TT_BITS: u32 = 23;
 const EXACT: u8 = 1;
 const LOWER: u8 = 2;
 const UPPER: u8 = 3;
@@ -573,9 +573,17 @@ const UPPER: u8 = 3;
 struct TTE {
     key: u64,
     score: i32,
-    depth: i16,
+    depth: i8,
     flag: u8,
-    mv: Mv,
+    mv: u16, // from | to << 6 | promo << 12: 16 bytes per entry, so the table can double in entries
+}
+
+fn enc_mv(m: Mv) -> u16 {
+    m.from as u16 | (m.to as u16) << 6 | (m.promo as u16) << 12
+}
+
+fn dec_mv(x: u16) -> Mv {
+    Mv { from: (x & 63) as u8, to: ((x >> 6) & 63) as u8, promo: (x >> 12) as u8 }
 }
 
 impl Default for Mv {
@@ -762,8 +770,9 @@ fn search_node(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx: &m
     let e = ctx.tt[idx];
     let ply = ply_of(ctx);
     if e.flag != 0 && e.key == key {
-        if e.mv.from != e.mv.to {
-            tt_mv = Some(e.mv);
+        let tm = dec_mv(e.mv);
+        if tm.from != tm.to {
+            tt_mv = Some(tm);
         }
         let tsc = score_from_tt(e.score, ply);
         if e.depth as u32 >= depth && excl.is_none() {
@@ -919,7 +928,7 @@ fn search_node(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx: &m
         EXACT
     };
     if excl.is_none() {
-        ctx.tt[idx] = TTE { key, score: score_to_tt(best, ply), depth: depth as i16, flag, mv: best_mv };
+        ctx.tt[idx] = TTE { key, score: score_to_tt(best, ply), depth: depth as i8, flag, mv: enc_mv(best_mv) };
     }
     best
 }
