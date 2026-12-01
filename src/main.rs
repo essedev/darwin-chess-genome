@@ -506,6 +506,7 @@ fn eval(p: &Pos) -> i32 {
 }
 
 struct Ctx {
+    tgen: u8,
     start: Instant,
     limit: Option<Duration>,
     nodes: u64,
@@ -551,7 +552,7 @@ fn score_from_tt(s: i32, ply: i32) -> i32 {
 }
 
 // Transposition table: one entry per slot, always replaced by the newest search.
-const TT_BITS: u32 = 20;
+const TT_BITS: u32 = 22;
 const EXACT: u8 = 1;
 const LOWER: u8 = 2;
 const UPPER: u8 = 3;
@@ -562,6 +563,7 @@ struct TTE {
     score: i32,
     depth: i16,
     flag: u8,
+    age: u8,
     mv: Mv,
 }
 
@@ -896,8 +898,9 @@ fn search_node(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx: &m
     } else {
         EXACT
     };
-    if excl.is_none() {
-        ctx.tt[idx] = TTE { key, score: score_to_tt(best, ply), depth: depth as i16, flag, mv: best_mv };
+    let old = ctx.tt[idx];
+    if excl.is_none() && (old.flag == 0 || old.key == key || old.age != ctx.tgen || depth as i16 + 2 >= old.depth) {
+        ctx.tt[idx] = TTE { key, score: score_to_tt(best, ply), depth: depth as i16, flag, age: ctx.tgen, mv: best_mv };
     }
     best
 }
@@ -929,6 +932,9 @@ fn parse_go(toks: &[&str], white: bool) -> (Option<Duration>, u32) {
 fn main() {
     let mut pos = parse_fen(START_FEN).unwrap();
     let mut game_keys: Vec<u64> = vec![hash(&pos)];
+    // one table for the whole run, reused across moves (no per-move allocation or clearing; entries are keyed by full hash)
+    let mut tt_cache: Vec<TTE> = vec![TTE::default(); 1 << TT_BITS];
+    let mut tt_gen: u8 = 0;
     let mut rng = Rng(0x9E3779B97F4A7C15);
     let stdout = io::stdout();
     let mut out = stdout.lock();
@@ -990,7 +996,8 @@ fn main() {
             }
             "go" => {
                 let (limit, maxd) = parse_go(&toks, pos.white);
-                let mut ctx = Ctx { start: Instant::now(), limit: None, nodes: 0, aborted: false, tt: vec![TTE::default(); 1 << TT_BITS], hist: vec![0; 8192], killers: vec![[Mv::default(); 2]; 64], path: game_keys.clone(), base: game_keys.len(), excl: None };
+                tt_gen = tt_gen.wrapping_add(1);
+                let mut ctx = Ctx { tgen: tt_gen, start: Instant::now(), limit: None, nodes: 0, aborted: false, tt: std::mem::take(&mut tt_cache), hist: vec![0; 8192], killers: vec![[Mv::default(); 2]; 64], path: game_keys.clone(), base: game_keys.len(), excl: None };
                 let mut order = legal_moves(&pos);
                 order.sort_by_key(|(m, _)| std::cmp::Reverse(order_score(&pos, *m)));
                 let mut best_mv: Option<Mv> = order.first().map(|(m, _)| *m);
@@ -1031,6 +1038,7 @@ fn main() {
                         best_mv = Some(m);
                     }
                 }
+                tt_cache = std::mem::take(&mut ctx.tt);
                 match best_mv {
                     Some(m) => writeln!(out, "bestmove {}", mv_str(m)).ok(),
                     None => writeln!(out, "bestmove 0000").ok(),
