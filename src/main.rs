@@ -484,7 +484,16 @@ fn eval(p: &Pos) -> i32 {
             };
             if passed {
                 let steps = if k > 0 { ri - 1 } else { 6 - ri }.clamp(0, 6) as usize;
-                let b = [0, 5, 10, 20, 35, 60, 100][steps];
+                let mut b = [0, 5, 10, 20, 35, 60, 100][steps];
+                // protected passer: a friendly pawn on an adjacent file level with or behind it
+                let supported = if k > 0 {
+                    (lo..=hi).any(|ff| ff != f && min_w[ff] <= ri)
+                } else {
+                    (lo..=hi).any(|ff| ff != f && max_b[ff] >= ri)
+                };
+                if supported {
+                    b += b / 2;
+                }
                 pst_mg += if k > 0 { b } else { -b };
                 pst_eg += if k > 0 { b * 3 / 2 } else { -b * 3 / 2 };
             }
