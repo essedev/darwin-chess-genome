@@ -1,7 +1,7 @@
 use std::io::{self, BufRead, Write};
 use std::time::{Duration, Instant};
 
-const MAXD: u32 = 8;
+const MAXD: u32 = 20;
 
 // Square index: 0 = a1 .. 7 = h1, 56 = a8 .. 63 = h8.
 // Piece codes: 1 P, 2 N, 3 B, 4 R, 5 Q, 6 K; white positive, black negative.
