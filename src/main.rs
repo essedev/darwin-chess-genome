@@ -90,7 +90,7 @@ fn push_promos(out: &mut Vec<Mv>, from: usize, to: usize, promo_rank: usize) {
     }
 }
 
-fn gen_moves(p: &Pos, out: &mut Vec<Mv>) {
+fn gen_moves(p: &Pos, out: &mut Vec<Mv>, caps_only: bool) {
     let side: i8 = if p.white { 1 } else { -1 };
     for s in 0..64usize {
         let pc = p.b[s];
@@ -102,13 +102,15 @@ fn gen_moves(p: &Pos, out: &mut Vec<Mv>) {
         match pc.abs() {
             1 => {
                 let dir: i32 = 8 * side as i32;
-                let promo_rank = if p.white { 7 } else { 0 };
+                let promo_rank: usize = if p.white { 7 } else { 0 };
                 let start_rank = if p.white { 1 } else { 6 };
                 let t1 = s as i32 + dir;
                 if (0..64).contains(&t1) && p.b[t1 as usize] == 0 {
-                    push_promos(out, s, t1 as usize, promo_rank);
+                    if !caps_only || r + side as i32 == promo_rank as i32 {
+                        push_promos(out, s, t1 as usize, promo_rank);
+                    }
                     let t2 = t1 + dir;
-                    if r == start_rank && p.b[t2 as usize] == 0 {
+                    if !caps_only && r == start_rank && p.b[t2 as usize] == 0 {
                         out.push(Mv { from: s as u8, to: t2 as u8, promo: 0 });
                     }
                 }
@@ -124,7 +126,7 @@ fn gen_moves(p: &Pos, out: &mut Vec<Mv>) {
             2 => {
                 for (dx, dy) in KN {
                     if let Some(t) = on(f + dx, r + dy) {
-                        if p.b[t].signum() != side {
+                        if p.b[t].signum() != side && (!caps_only || p.b[t] != 0) {
                             out.push(Mv { from: s as u8, to: t as u8, promo: 0 });
                         }
                     }
@@ -133,13 +135,13 @@ fn gen_moves(p: &Pos, out: &mut Vec<Mv>) {
             6 => {
                 for (dx, dy) in KG {
                     if let Some(t) = on(f + dx, r + dy) {
-                        if p.b[t].signum() != side {
+                        if p.b[t].signum() != side && (!caps_only || p.b[t] != 0) {
                             out.push(Mv { from: s as u8, to: t as u8, promo: 0 });
                         }
                     }
                 }
                 let opp_white = !p.white;
-                if p.white && s == 4 {
+                if !caps_only && p.white && s == 4 {
                     if p.castle & 1 != 0
                         && p.b[5] == 0
                         && p.b[6] == 0
@@ -162,7 +164,7 @@ fn gen_moves(p: &Pos, out: &mut Vec<Mv>) {
                         out.push(Mv { from: 4, to: 2, promo: 0 });
                     }
                 }
-                if !p.white && s == 60 {
+                if !caps_only && !p.white && s == 60 {
                     if p.castle & 4 != 0
                         && p.b[61] == 0
                         && p.b[62] == 0
@@ -187,17 +189,28 @@ fn gen_moves(p: &Pos, out: &mut Vec<Mv>) {
                 }
             }
             kind => {
-                let dirs: Vec<(i32, i32)> = match kind {
-                    3 => DIAG.to_vec(),
-                    4 => ORTH.to_vec(),
-                    _ => DIAG.iter().chain(ORTH.iter()).copied().collect(),
-                };
-                for (dx, dy) in dirs {
+                let mut dirs = [(0i32, 0i32); 8];
+                let mut nd = 0;
+                if kind != 4 {
+                    for &d in DIAG.iter() {
+                        dirs[nd] = d;
+                        nd += 1;
+                    }
+                }
+                if kind != 3 {
+                    for &d in ORTH.iter() {
+                        dirs[nd] = d;
+                        nd += 1;
+                    }
+                }
+                for &(dx, dy) in &dirs[..nd] {
                     let (mut x, mut y) = (f + dx, r + dy);
                     while let Some(t) = on(x, y) {
                         let q = p.b[t];
                         if q == 0 {
-                            out.push(Mv { from: s as u8, to: t as u8, promo: 0 });
+                            if !caps_only {
+                                out.push(Mv { from: s as u8, to: t as u8, promo: 0 });
+                            }
                         } else {
                             if q.signum() != side {
                                 out.push(Mv { from: s as u8, to: t as u8, promo: 0 });
@@ -284,7 +297,7 @@ fn legal_fast(q: &Pos, m: Mv, ks: Option<usize>, mover_white: bool) -> bool {
 
 fn legal_moves(p: &Pos) -> Vec<(Mv, Pos)> {
     let mut v = Vec::with_capacity(48);
-    gen_moves(p, &mut v);
+    gen_moves(p, &mut v, false);
     let mut out = Vec::with_capacity(v.len());
     let ks = king_of(&p.b, p.white);
     for m in v {
@@ -636,7 +649,8 @@ fn qsearch(p: &Pos, mut alpha: i32, beta: i32, qd: u32, ctx: &mut Ctx) -> i32 {
     if ctx.aborted {
         return 0;
     }
-    if in_check_after(p, p.white) {
+    let ks = king_of(&p.b, p.white);
+    if ks.map_or(false, |k| attacked(&p.b, k, !p.white)) {
         if qd >= QMAX {
             return eval(p);
         }
@@ -671,7 +685,7 @@ fn qsearch(p: &Pos, mut alpha: i32, beta: i32, qd: u32, ctx: &mut Ctx) -> i32 {
         alpha = stand;
     }
     let mut v = Vec::with_capacity(48);
-    gen_moves(p, &mut v);
+    gen_moves(p, &mut v, true);
     let mut caps: Vec<Mv> = v
         .into_iter()
         .filter(|m| {
@@ -681,7 +695,6 @@ fn qsearch(p: &Pos, mut alpha: i32, beta: i32, qd: u32, ctx: &mut Ctx) -> i32 {
         .collect();
     caps.sort_by_key(|m| std::cmp::Reverse(order_score(p, *m)));
     let mut best = stand;
-    let ks = king_of(&p.b, p.white);
     for m in caps {
         let q = make(p, m);
         if !legal_fast(&q, m, ks, p.white) {
@@ -762,7 +775,9 @@ fn search_node(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx: &m
             }
         }
     }
-    let in_chk = in_check_after(p, p.white);
+    let ks_own = king_of(&p.b, p.white);
+    let ek = king_of(&p.b, !p.white);
+    let in_chk = ks_own.map_or(false, |k| attacked(&p.b, k, !p.white));
     let mut moves = legal_moves(p);
     if moves.is_empty() {
         return if in_chk { -(MATE - ply) } else { 0 };
@@ -771,9 +786,9 @@ fn search_node(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx: &m
     let kd = (depth as usize).min(63);
     let kl = ctx.killers[kd];
     // keys are computed once per move; a stable sort of indices keeps the same order
-    let keys: Vec<i32> = moves
-        .iter()
-        .map(|(m, _)| {
+    let mut keys = [0i32; 256];
+    for (i, (m, _)) in moves.iter().enumerate() {
+        keys[i] = {
             let bonus = if Some(*m) == tt_mv { 1_000_000 } else { 0 };
             let quiet = p.b[m.to as usize] == 0 && m.promo == 0;
             let qs = if !quiet {
@@ -784,12 +799,16 @@ fn search_node(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx: &m
                 ctx.hist[side_off + m.from as usize * 64 + m.to as usize]
             };
             order_score(p, *m) + bonus + qs
-        })
-        .collect();
-    let mut order: Vec<usize> = (0..moves.len()).collect();
-    order.sort_by_key(|&i| std::cmp::Reverse(keys[i]));
-    let sorted: Vec<(Mv, Pos)> = order.iter().map(|&i| moves[i]).collect();
-    moves = sorted;
+        };
+    }
+    // descending by key, ties in generation order: sort packed (key, index) values
+    let n = moves.len();
+    let mut packed = [0i64; 256];
+    for i in 0..n {
+        packed[i] = ((keys[i] as i64) << 8) | (255 - i as i64);
+    }
+    packed[..n].sort_unstable_by(|a, b| b.cmp(a));
+    moves = packed[..n].iter().map(|&x| moves[(255 - (x & 255)) as usize]).collect();
     // singular extension: if the TT move is much better than every other move (a reduced search
     // without it fails low under a margin), it is searched one ply deeper
     let mut ext = 0;
@@ -839,7 +858,10 @@ fn search_node(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx: &m
             continue;
         }
         // check extension: a move that leaves the opponent in check is searched one ply deeper
-        let chk = in_check_after(q, q.white);
+        let chk = match ek {
+            Some(k) if m.to as usize != k => attacked(&q.b, k, p.white),
+            _ => in_check_after(q, q.white),
+        };
         let d1 = if (ext == 1 && Some(*m) == tt_mv) || chk { depth } else { depth - 1 };
         // late move reduction: quiet moves after the first three are searched one ply shallower
         // on a null window, and again at full depth only if they beat alpha
