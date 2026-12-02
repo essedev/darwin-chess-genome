@@ -732,7 +732,8 @@ fn search(p: &Pos, depth: u32, alpha: i32, beta: i32, ctx: &mut Ctx) -> i32 {
         return 0;
     }
     let key = hash(p);
-    if ctx.path.contains(&key) {
+    // same side to move only: keys of the other side differ by a constant, so this scan is identical
+    if ctx.path.iter().rev().skip(1).step_by(2).any(|&k| k == key) {
         return 0;
     }
     ctx.path.push(key);
@@ -782,6 +783,8 @@ fn search_node(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx: &m
     if moves.is_empty() {
         return if in_chk { -(MATE - ply) } else { 0 };
     }
+    // a forced reply (in check, one legal move) is searched one ply deeper; the ply cap bounds the chain
+    let depth = if moves.len() == 1 && in_chk && ply < 40 { depth + 1 } else { depth };
     let side_off = if p.white { 0 } else { 4096 };
     let kd = (depth as usize).min(63);
     let kl = ctx.killers[kd];
