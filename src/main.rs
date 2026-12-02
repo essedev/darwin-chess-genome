@@ -838,7 +838,7 @@ fn search_node(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx: &m
             let mut np = *p;
             np.white = !p.white;
             np.ep = -1;
-            let nr = if depth >= 6 { 4 } else { 3 };
+            let nr: u32 = if depth >= 6 { 4 + depth / 6 } else { 3 };
             let s = -search(&np, depth - nr, -beta, -beta + 1, ctx);
             if ctx.aborted {
                 return 0;
