@@ -696,6 +696,17 @@ fn qsearch(p: &Pos, mut alpha: i32, beta: i32, qd: u32, ctx: &mut Ctx) -> i32 {
     caps.sort_by_key(|m| std::cmp::Reverse(order_score(p, *m)));
     let mut best = stand;
     for m in caps {
+        // delta pruning: a capture that cannot raise the score above alpha even with a margin is skipped
+        let mut gain = value(p.b[m.to as usize].abs());
+        if gain == 0 && p.b[m.from as usize].abs() == 1 {
+            gain = value(1);
+        }
+        if m.promo != 0 {
+            gain += value(m.promo as i8) - value(1);
+        }
+        if stand + gain + 200 <= alpha {
+            continue;
+        }
         let q = make(p, m);
         if !legal_fast(&q, m, ks, p.white) {
             continue;
