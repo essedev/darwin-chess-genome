@@ -533,6 +533,8 @@ struct Ctx {
     base: usize,
     // move excluded at the next node only (singular extension search)
     excl: Option<Mv>,
+    // static eval per ply on the search path (i32::MIN when in check), for the improving test
+    sev: Vec<i32>,
 }
 
 const MATE: i32 = 100_000;
@@ -778,6 +780,13 @@ fn search_node(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx: &m
     let ks_own = king_of(&p.b, p.white);
     let ek = king_of(&p.b, !p.white);
     let in_chk = ks_own.map_or(false, |k| attacked(&p.b, k, !p.white));
+    // improving: the static eval is better than two plies ago (on this side)
+    let se = if in_chk { i32::MIN } else { eval(p) };
+    ctx.sev[(ply as usize).min(511)] = se;
+    let improving = ply >= 2 && se != i32::MIN && {
+        let old = ctx.sev[(ply as usize - 2).min(511)];
+        old != i32::MIN && se > old
+    };
     let mut moves = legal_moves(p);
     if moves.is_empty() {
         return if in_chk { -(MATE - ply) } else { 0 };
@@ -868,7 +877,7 @@ fn search_node(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx: &m
         let quiet = p.b[m.to as usize] == 0 && m.promo == 0;
         let s = if i >= 3 && lmr_ok && quiet && !chk {
             // logarithmic reduction: grows with depth and move number, at least one ply
-            let red = ((depth as f64).ln() * ((i + 1) as f64).ln() / 2.0) as u32;
+            let red = ((depth as f64).ln() * ((i + 1) as f64).ln() / 2.0) as u32 + if improving { 0 } else { 1 };
             let red = red.max(1).min(depth - 2);
             let r = -search(q, depth - 1 - red, -alpha - 1, -alpha, ctx);
             if r > alpha && !ctx.aborted {
@@ -1014,7 +1023,7 @@ fn main() {
             }
             "go" => {
                 let (limit, maxd) = parse_go(&toks, pos.white);
-                let mut ctx = Ctx { start: Instant::now(), limit: None, nodes: 0, aborted: false, tt: std::mem::take(&mut tt_cache), hist: vec![0; 8192], killers: vec![[Mv::default(); 2]; 64], path: game_keys.clone(), base: game_keys.len(), excl: None };
+                let mut ctx = Ctx { start: Instant::now(), limit: None, nodes: 0, aborted: false, tt: std::mem::take(&mut tt_cache), hist: vec![0; 8192], killers: vec![[Mv::default(); 2]; 64], path: game_keys.clone(), base: game_keys.len(), excl: None, sev: vec![0; 512] };
                 let mut order = legal_moves(&pos);
                 order.sort_by_key(|(m, _)| std::cmp::Reverse(order_score(&pos, *m)));
                 let mut best_mv: Option<Mv> = order.first().map(|(m, _)| *m);
