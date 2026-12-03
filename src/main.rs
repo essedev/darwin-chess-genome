@@ -26,6 +26,7 @@ struct Pos {
     white: bool,
     castle: u8, // 1 K, 2 Q, 4 k, 8 q
     ep: i8,     // -1 none
+    bits: bb::Bits, // piece bitboards, kept in step with b by put()
 }
 
 fn on(f: i32, r: i32) -> Option<usize> {
@@ -36,6 +37,7 @@ fn on(f: i32, r: i32) -> Option<usize> {
     }
 }
 
+#[allow(dead_code)]
 fn attacked(b: &[i8; 64], s: usize, by_white: bool) -> bool {
     let sign: i8 = if by_white { 1 } else { -1 };
     let f = (s % 8) as i32;
@@ -147,9 +149,9 @@ fn gen_moves(p: &Pos, out: &mut Vec<Mv>, caps_only: bool) {
                         && p.b[5] == 0
                         && p.b[6] == 0
                         && p.b[7] == 4
-                        && !attacked(&p.b, 4, opp_white)
-                        && !attacked(&p.b, 5, opp_white)
-                        && !attacked(&p.b, 6, opp_white)
+                        && !p.bits.attacked(4, opp_white)
+                        && !p.bits.attacked(5, opp_white)
+                        && !p.bits.attacked(6, opp_white)
                     {
                         out.push(Mv { from: 4, to: 6, promo: 0 });
                     }
@@ -158,9 +160,9 @@ fn gen_moves(p: &Pos, out: &mut Vec<Mv>, caps_only: bool) {
                         && p.b[2] == 0
                         && p.b[3] == 0
                         && p.b[0] == 4
-                        && !attacked(&p.b, 4, opp_white)
-                        && !attacked(&p.b, 3, opp_white)
-                        && !attacked(&p.b, 2, opp_white)
+                        && !p.bits.attacked(4, opp_white)
+                        && !p.bits.attacked(3, opp_white)
+                        && !p.bits.attacked(2, opp_white)
                     {
                         out.push(Mv { from: 4, to: 2, promo: 0 });
                     }
@@ -170,9 +172,9 @@ fn gen_moves(p: &Pos, out: &mut Vec<Mv>, caps_only: bool) {
                         && p.b[61] == 0
                         && p.b[62] == 0
                         && p.b[63] == -4
-                        && !attacked(&p.b, 60, opp_white)
-                        && !attacked(&p.b, 61, opp_white)
-                        && !attacked(&p.b, 62, opp_white)
+                        && !p.bits.attacked(60, opp_white)
+                        && !p.bits.attacked(61, opp_white)
+                        && !p.bits.attacked(62, opp_white)
                     {
                         out.push(Mv { from: 60, to: 62, promo: 0 });
                     }
@@ -181,9 +183,9 @@ fn gen_moves(p: &Pos, out: &mut Vec<Mv>, caps_only: bool) {
                         && p.b[58] == 0
                         && p.b[59] == 0
                         && p.b[56] == -4
-                        && !attacked(&p.b, 60, opp_white)
-                        && !attacked(&p.b, 59, opp_white)
-                        && !attacked(&p.b, 58, opp_white)
+                        && !p.bits.attacked(60, opp_white)
+                        && !p.bits.attacked(59, opp_white)
+                        && !p.bits.attacked(58, opp_white)
                     {
                         out.push(Mv { from: 60, to: 58, promo: 0 });
                     }
@@ -239,6 +241,12 @@ fn castle_mask(s: usize) -> u8 {
     }
 }
 
+fn put(q: &mut Pos, s: usize, v: i8) {
+    bb::tog(&mut q.bits, q.b[s], s);
+    q.b[s] = v;
+    bb::tog(&mut q.bits, v, s);
+}
+
 fn make(p: &Pos, m: Mv) -> Pos {
     let mut q = *p;
     let from = m.from as usize;
@@ -246,18 +254,18 @@ fn make(p: &Pos, m: Mv) -> Pos {
     let pc = q.b[from];
     let side = pc.signum();
     let kind = pc.abs();
-    q.b[from] = 0;
+    put(&mut q, from, 0);
     let cap = q.b[to];
     if kind == 1 && to as i8 == p.ep && cap == 0 && from % 8 != to % 8 {
-        q.b[(to as i32 - 8 * side as i32) as usize] = 0;
+        put(&mut q, (to as i32 - 8 * side as i32) as usize, 0);
     }
-    q.b[to] = if m.promo != 0 { m.promo as i8 * side } else { pc };
+    put(&mut q, to, if m.promo != 0 { m.promo as i8 * side } else { pc });
     if kind == 6 && (to as i32 - from as i32).abs() == 2 {
         match to {
-            6 => { q.b[7] = 0; q.b[5] = 4; }
-            2 => { q.b[0] = 0; q.b[3] = 4; }
-            62 => { q.b[63] = 0; q.b[61] = -4; }
-            58 => { q.b[56] = 0; q.b[59] = -4; }
+            6 => { put(&mut q, 7, 0); put(&mut q, 5, 4); }
+            2 => { put(&mut q, 0, 0); put(&mut q, 3, 4); }
+            62 => { put(&mut q, 63, 0); put(&mut q, 61, -4); }
+            58 => { put(&mut q, 56, 0); put(&mut q, 59, -4); }
             _ => {}
         }
     }
@@ -274,7 +282,7 @@ fn make(p: &Pos, m: Mv) -> Pos {
 fn in_check_after(q: &Pos, mover_white: bool) -> bool {
     let king = if mover_white { 6 } else { -6 };
     match q.b.iter().position(|&x| x == king) {
-        Some(ks) => attacked(&q.b, ks, !mover_white),
+        Some(ks) => q.bits.attacked(ks, !mover_white),
         None => false,
     }
 }
@@ -290,7 +298,7 @@ fn legal_fast(q: &Pos, m: Mv, ks: Option<usize>, mover_white: bool) -> bool {
     match ks {
         Some(k) => {
             let s = if m.from as usize == k { m.to as usize } else { k };
-            !attacked(&q.b, s, !mover_white)
+            !q.bits.attacked(s, !mover_white)
         }
         None => true,
     }
@@ -374,7 +382,7 @@ fn parse_fen(fen: &str) -> Option<Pos> {
         let bs = f[3].as_bytes();
         ((bs[0] - b'a') as i32 + 8 * (bs[1] - b'1') as i32) as i8
     };
-    Some(Pos { b, white, castle, ep })
+    Some(Pos { bits: bb::Bits::from_board(&b), b, white, castle, ep })
 }
 
 fn parse_move(p: &Pos, s: &str) -> Option<Mv> {
@@ -651,7 +659,7 @@ fn qsearch(p: &Pos, mut alpha: i32, beta: i32, qd: u32, ctx: &mut Ctx) -> i32 {
         return 0;
     }
     let ks = king_of(&p.b, p.white);
-    if ks.map_or(false, |k| attacked(&p.b, k, !p.white)) {
+    if ks.map_or(false, |k| p.bits.attacked(k, !p.white)) {
         if qd >= QMAX {
             return eval(p);
         }
@@ -778,7 +786,7 @@ fn search_node(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx: &m
     }
     let ks_own = king_of(&p.b, p.white);
     let ek = king_of(&p.b, !p.white);
-    let in_chk = ks_own.map_or(false, |k| attacked(&p.b, k, !p.white));
+    let in_chk = ks_own.map_or(false, |k| p.bits.attacked(k, !p.white));
     let mut moves = legal_moves(p);
     if moves.is_empty() {
         return if in_chk { -(MATE - ply) } else { 0 };
@@ -861,7 +869,7 @@ fn search_node(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx: &m
         }
         // check extension: a move that leaves the opponent in check is searched one ply deeper
         let chk = match ek {
-            Some(k) if m.to as usize != k => attacked(&q.b, k, p.white),
+            Some(k) if m.to as usize != k => q.bits.attacked(k, p.white),
             _ => in_check_after(q, q.white),
         };
         let d1 = if (ext == 1 && Some(*m) == tt_mv) || chk { depth } else { depth - 1 };

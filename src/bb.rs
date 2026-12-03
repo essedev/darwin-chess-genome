@@ -2,6 +2,7 @@
 // Square s = rank*8 + file (a1 = 0). Piece kinds as in main.rs: 1 pawn, 2 knight, 3 bishop, 4 rook, 5 queen, 6 king.
 #![allow(dead_code)]
 
+#[derive(Clone, Copy)]
 pub struct Bits {
     pub white: [u64; 7], // index by kind, occupancy of white pieces
     pub black: [u64; 7],
@@ -20,6 +21,46 @@ fn leaper(s: usize, d: &[(i32, i32)]) -> u64 {
         if (0..8).contains(&x) && (0..8).contains(&y) {
             a |= 1u64 << (y * 8 + x);
         }
+    }
+    a
+}
+
+/// Ray masks per direction (dirs 0..8 as RAY_D) from each square, excluding the square itself.
+pub struct Rays {
+    pub r: [[u64; 64]; 8],
+}
+
+const RAY_D: [(i32, i32); 8] = [(0, 1), (1, 0), (1, 1), (-1, 1), (0, -1), (-1, 0), (-1, -1), (1, -1)];
+
+pub fn rays() -> &'static Rays {
+    use std::sync::OnceLock;
+    static R: OnceLock<Rays> = OnceLock::new();
+    R.get_or_init(|| {
+        let mut t = Rays { r: [[0; 64]; 8] };
+        for s in 0..64 {
+            let (f0, r0) = ((s % 8) as i32, (s / 8) as i32);
+            for (d, &(dx, dy)) in RAY_D.iter().enumerate() {
+                let (mut x, mut y) = (f0 + dx, r0 + dy);
+                while (0..8).contains(&x) && (0..8).contains(&y) {
+                    t.r[d][s] |= 1u64 << (y * 8 + x);
+                    x += dx;
+                    y += dy;
+                }
+            }
+        }
+        t
+    })
+}
+
+/// Attacks along direction d from s with blockers; the ray index increases along positive dirs (0,1,2,3 are
+/// not all positive: see RAY_D order, positive when dy*8+dx > 0).
+#[inline]
+fn ray_att(rt: &Rays, d: usize, s: usize, occ: u64) -> u64 {
+    let mut a = rt.r[d][s];
+    let bl = a & occ;
+    if bl != 0 {
+        let idx = if RAY_D[d].1 * 8 + RAY_D[d].0 > 0 { bl.trailing_zeros() } else { 63 - bl.leading_zeros() };
+        a &= !rt.r[d][idx as usize];
     }
     a
 }
@@ -72,6 +113,15 @@ pub fn slide(s: usize, occ: u64, d: &[(i32, i32)]) -> u64 {
     a
 }
 
+/// Toggle piece value v (mailbox encoding, +kind white, -kind black) on square s.
+pub fn tog(t: &mut Bits, v: i8, s: usize) {
+    if v > 0 {
+        t.white[v as usize] ^= 1u64 << s;
+    } else if v < 0 {
+        t.black[(-v) as usize] ^= 1u64 << s;
+    }
+}
+
 impl Bits {
     pub fn from_board(b: &[i8; 64]) -> Bits {
         let mut t = Bits { white: [0; 7], black: [0; 7] };
@@ -98,7 +148,7 @@ impl Bits {
     pub fn attacked(&self, s: usize, by_white: bool) -> bool {
         let t = tables();
         let p = if by_white { &self.white } else { &self.black };
-        let occ = self.occ();
+        let occ = self.white.iter().chain(self.black.iter()).fold(0u64, |a, &x| a | x);
         // a pawn of colour c attacks s iff s is in pawn[!c][s] set
         let pawn_src = if by_white { t.pawn[1][s] } else { t.pawn[0][s] };
         if pawn_src & p[1] != 0 {
@@ -107,11 +157,12 @@ impl Bits {
         if t.knight[s] & p[2] != 0 || t.king[s] & p[6] != 0 {
             return true;
         }
-        let diag = slide(s, occ, &DIAG_D);
+        let rt = rays();
+        let diag = ray_att(rt, 2, s, occ) | ray_att(rt, 3, s, occ) | ray_att(rt, 6, s, occ) | ray_att(rt, 7, s, occ);
         if diag & (p[3] | p[5]) != 0 {
             return true;
         }
-        let orth = slide(s, occ, &ORTH_D);
+        let orth = ray_att(rt, 0, s, occ) | ray_att(rt, 1, s, occ) | ray_att(rt, 4, s, occ) | ray_att(rt, 5, s, occ);
         orth & (p[4] | p[5]) != 0
     }
 }
