@@ -288,9 +288,9 @@ fn in_check_after(q: &Pos, mover_white: bool) -> bool {
 }
 
 // King square of the given colour, found once per node (legality checks reuse it).
-fn king_of(b: &[i8; 64], white: bool) -> Option<usize> {
-    let king = if white { 6 } else { -6 };
-    b.iter().position(|&x| x == king)
+fn king_of(p: &Pos, white: bool) -> Option<usize> {
+    let bb = if white { p.bits.white[6] } else { p.bits.black[6] };
+    if bb == 0 { None } else { Some(bb.trailing_zeros() as usize) }
 }
 
 // Legality of move m (from the position with king square ks) after it was made as q.
@@ -308,7 +308,7 @@ fn legal_moves(p: &Pos) -> Vec<(Mv, Pos)> {
     let mut v = Vec::with_capacity(48);
     gen_moves(p, &mut v, false);
     let mut out = Vec::with_capacity(v.len());
-    let ks = king_of(&p.b, p.white);
+    let ks = king_of(p, p.white);
     for m in v {
         let q = make(p, m);
         if legal_fast(&q, m, ks, p.white) {
@@ -707,9 +707,18 @@ fn zkeys() -> &'static [[u64; 64]; 13] {
 fn hash(p: &Pos) -> u64 {
     let k = zkeys();
     let mut h: u64 = 0;
-    for (s, &pc) in p.b.iter().enumerate() {
-        if pc != 0 {
-            h ^= k[(pc + 6) as usize][s];
+    for kind in 1..7usize {
+        let mut w = p.bits.white[kind];
+        while w != 0 {
+            let s = w.trailing_zeros() as usize;
+            w &= w - 1;
+            h ^= k[kind + 6][s];
+        }
+        let mut bl = p.bits.black[kind];
+        while bl != 0 {
+            let s = bl.trailing_zeros() as usize;
+            bl &= bl - 1;
+            h ^= k[6 - kind][s];
         }
     }
     if !p.white {
@@ -751,7 +760,7 @@ fn qsearch(p: &Pos, mut alpha: i32, beta: i32, qd: u32, ctx: &mut Ctx) -> i32 {
     if ctx.aborted {
         return 0;
     }
-    let ks = king_of(&p.b, p.white);
+    let ks = king_of(p, p.white);
     if ks.map_or(false, |k| p.bits.attacked(k, !p.white)) {
         if qd >= QMAX {
             return eval(p);
@@ -877,8 +886,8 @@ fn search_node(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx: &m
             }
         }
     }
-    let ks_own = king_of(&p.b, p.white);
-    let ek = king_of(&p.b, !p.white);
+    let ks_own = king_of(p, p.white);
+    let ek = king_of(p, !p.white);
     let in_chk = ks_own.map_or(false, |k| p.bits.attacked(k, !p.white));
     let mut moves = legal_moves(p);
     if moves.is_empty() {
