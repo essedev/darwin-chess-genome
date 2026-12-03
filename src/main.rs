@@ -28,6 +28,7 @@ struct Pos {
     castle: u8, // 1 K, 2 Q, 4 k, 8 q
     ep: i8,     // -1 none
     bits: bb::Bits, // piece bitboards, kept in step with b by put()
+    acc: nn::Acc, // learned-eval accumulators (both perspectives), kept in step by put()
 }
 
 fn on(f: i32, r: i32) -> Option<usize> {
@@ -242,8 +243,15 @@ fn castle_mask(s: usize) -> u8 {
     }
 }
 
+const NN_EVAL: bool = false; // experiment switch (156): true = hand + net residual; slow (2.5x)
+
+fn pos_clone(p: &Pos) -> Pos {
+    *p
+}
+
 fn put(q: &mut Pos, s: usize, v: i8) {
     bb::tog(&mut q.bits, q.b[s], s);
+    nn::acc_put(&mut q.acc, s, q.b[s], v);
     q.b[s] = v;
     bb::tog(&mut q.bits, v, s);
 }
@@ -383,7 +391,7 @@ fn parse_fen(fen: &str) -> Option<Pos> {
         let bs = f[3].as_bytes();
         ((bs[0] - b'a') as i32 + 8 * (bs[1] - b'1') as i32) as i8
     };
-    Some(Pos { bits: bb::Bits::from_board(&b), b, white, castle, ep })
+    Some(Pos { bits: bb::Bits::from_board(&b), acc: nn::acc_full(&b), b, white, castle, ep })
 }
 
 fn parse_move(p: &Pos, s: &str) -> Option<Mv> {
@@ -440,6 +448,13 @@ const KING_EG: [i32; 64] = [-50,-40,-30,-20,-20,-30,-40,-50, -30,-20,-10,0,0,-10
 const PHASE_W: [i32; 7] = [0, 0, 1, 1, 2, 4, 0];
 
 fn eval(p: &Pos) -> i32 {
+    if NN_EVAL {
+        return eval_hand(p) + nn::eval_acc(&p.acc, p.white);
+    }
+    eval_hand(p)
+}
+
+fn eval_hand(p: &Pos) -> i32 {
     // Same terms as eval_ref, read from the piece bitboards (only occupied squares are visited).
     // All sums are integers, so the visiting order does not change the result.
     let bt = &p.bits;
@@ -1164,6 +1179,35 @@ fn main() {
                     Some(m) => writeln!(out, "bestmove {}", mv_str(m)).ok(),
                     None => writeln!(out, "bestmove 0000").ok(),
                 };
+            }
+            "nettest" => {
+                // analysis: random walk from the current position; incremental accumulators vs full recompute
+                let mut seed: u64 = 12345;
+                let (mut plies, mut bad, mut maxdiff) = (0u64, 0u64, 0f32);
+                for _game in 0..20 {
+                    let mut cur = pos_clone(&pos);
+                    for _ in 0..150 {
+                        let ms = legal_moves(&cur);
+                        if ms.is_empty() { break; }
+                        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                        let (_, q) = &ms[(seed >> 33) as usize % ms.len()];
+                        cur = pos_clone(q);
+                        plies += 1;
+                        let full = nn::acc_full(&cur.b);
+                        for p in 0..2 { for h in 0..256 { maxdiff = maxdiff.max((full[p][h] - cur.acc[p][h]).abs()); } }
+                        if nn::eval_acc(&cur.acc, cur.white) != nn::nn_eval(&cur.b, cur.white) { bad += 1; }
+                    }
+                }
+                writeln!(out, "nettest plies {} bad {} maxdiff {}", plies, bad, maxdiff).ok();
+            }
+            "evalb" => {
+                // analysis: hand eval of a 64-char board (data encoding) and side
+                let mut b = [0i8; 64];
+                for (i, c) in toks[1].bytes().enumerate().take(64) {
+                    b[i] = (c as i32 - 97 - 6) as i8;
+                }
+                let p2 = Pos { bits: bb::Bits::from_board(&b), acc: nn::acc_full(&b), b, white: toks[2] == "w", castle: 0, ep: -1 };
+                writeln!(out, "evalb {}", eval_hand(&p2)).ok();
             }
             "netevalb" => {
                 // analysis: netevalb <64 chars 'a'+v+6> <w|b>; learned eval (side to move)
