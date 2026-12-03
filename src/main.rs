@@ -1161,7 +1161,7 @@ fn main() {
                 let mut order = legal_moves(&pos);
                 order.sort_by_key(|(m, _)| std::cmp::Reverse(order_score(&pos, *m)));
                 let mut best_mv: Option<Mv> = order.first().map(|(m, _)| *m);
-                // dynamic clock: a changed best move (depth 4+) doubles the limit; a move stable for 4 iterations stops early (after half the base time)
+                // dynamic clock: a changed best move (depth 4+) raises the limit to 1.5x; a move stable for 4 iterations stops early (after half the base time)
                 let base_limit = limit;
                 let mut cur_limit = limit;
                 let mut stable = 0u32;
@@ -1207,7 +1207,7 @@ fn main() {
                                 stable = 0;
                                 if prev_mv.is_some() {
                                     if let Some(b) = base_limit {
-                                        cur_limit = Some(b * 2);
+                                        cur_limit = Some(b * 3 / 2);
                                     }
                                 }
                             }
