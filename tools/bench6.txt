@@ -1,0 +1,6 @@
+position fen r1bqkb1r/pp2pppp/2np1n2/2p5/4P3/2NP1N2/PPP2PPP/R1BQKB1R w KQkq - 0 5
+position fen 2rq1rk1/pp2bppp/2n1pn2/3p4/3P4/2NBPN2/PPQ2PPP/R1B2RK1 w - - 0 10
+position fen r3k2r/1b1nqppp/p2bpn2/1pp5/3P4/2NBPN2/PPQ2PPP/R1B2RK1 b kq - 0 11
+position fen 8/5pk1/3p2p1/p2P4/1r3P2/6K1/7R/8 w - - 0 40
+position fen rnbqkb1r/pp3ppp/4pn2/2pp4/3P4/2N1PN2/PPP2PPP/R1BQKB1R w KQkq - 0 5
+position startpos moves e2e4 e7e5 g1f3 b8c6
