@@ -889,8 +889,10 @@ fn search_node(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx: &m
     let ks_own = king_of(p, p.white);
     let ek = king_of(p, !p.white);
     let in_chk = ks_own.map_or(false, |k| p.bits.attacked(k, !p.white));
-    let mut moves = legal_moves(p);
-    if moves.is_empty() {
+    // pseudo-legal moves: legality is tested (and the child made) only when the loop reaches a move
+    let mut moves: Vec<Mv> = Vec::with_capacity(48);
+    gen_moves(p, &mut moves, false);
+    if !moves.iter().any(|&m| legal_fast(&make(p, m), m, ks_own, p.white)) {
         return if in_chk { -(MATE - ply) } else { 0 };
     }
     let side_off = if p.white { 0 } else { 4096 };
@@ -898,7 +900,7 @@ fn search_node(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx: &m
     let kl = ctx.killers[kd];
     // keys are computed once per move; a stable sort of indices keeps the same order
     let mut keys = [0i32; 256];
-    for (i, (m, _)) in moves.iter().enumerate() {
+    for (i, m) in moves.iter().enumerate() {
         keys[i] = {
             let bonus = if Some(*m) == tt_mv { 1_000_000 } else { 0 };
             let quiet = p.b[m.to as usize] == 0 && m.promo == 0;
@@ -965,7 +967,16 @@ fn search_node(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx: &m
     let lmr_ok = depth >= 3 && !in_chk;
     let mut tried: [(u8, u8); 64] = [(0, 0); 64];
     let mut ntried = 0usize;
-    for (i, (m, q)) in moves.iter().enumerate() {
+    let mut li = 0usize;
+    for &mv in moves.iter() {
+        let m = &mv;
+        let qv = make(p, mv);
+        if !legal_fast(&qv, mv, ks_own, p.white) {
+            continue;
+        }
+        let q = &qv;
+        let i = li;
+        li += 1;
         if Some(*m) == excl {
             continue;
         }
