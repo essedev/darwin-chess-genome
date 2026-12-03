@@ -203,3 +203,34 @@ mod tests {
         assert!(checked > 100_000);
     }
 }
+
+#[cfg(test)]
+mod eval_tests {
+    use crate::{eval, eval_ref, legal_moves, parse_fen, START_FEN};
+
+    #[test]
+    fn bitboard_eval_matches_reference_on_random_games() {
+        let mut seed: u64 = 0x2545F4914F6CDD1D;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let mut checked = 0u64;
+        for _game in 0..30 {
+            let mut p = parse_fen(START_FEN).unwrap();
+            for _ply in 0..200 {
+                assert_eq!(eval(&p), eval_ref(&p), "eval differs");
+                checked += 1;
+                let moves = legal_moves(&p);
+                if moves.is_empty() {
+                    break;
+                }
+                let i = (next() % moves.len() as u64) as usize;
+                p = moves[i].1;
+            }
+        }
+        assert!(checked > 1000);
+    }
+}

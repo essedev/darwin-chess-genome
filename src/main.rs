@@ -439,6 +439,99 @@ const KING_EG: [i32; 64] = [-50,-40,-30,-20,-20,-30,-40,-50, -30,-20,-10,0,0,-10
 const PHASE_W: [i32; 7] = [0, 0, 1, 1, 2, 4, 0];
 
 fn eval(p: &Pos) -> i32 {
+    // Same terms as eval_ref, read from the piece bitboards (only occupied squares are visited).
+    // All sums are integers, so the visiting order does not change the result.
+    let bt = &p.bits;
+    let mut pawn_file = [false; 8];
+    let mut max_b = [-1i32; 8]; // highest rank of a black pawn on each file
+    let mut min_w = [8i32; 8]; // lowest rank of a white pawn on each file
+    let mut wp = bt.white[1];
+    while wp != 0 {
+        let s = wp.trailing_zeros() as usize;
+        wp &= wp - 1;
+        let f = s % 8;
+        pawn_file[f] = true;
+        min_w[f] = min_w[f].min((s / 8) as i32);
+    }
+    let mut bp = bt.black[1];
+    while bp != 0 {
+        let s = bp.trailing_zeros() as usize;
+        bp &= bp - 1;
+        let f = s % 8;
+        pawn_file[f] = true;
+        max_b[f] = max_b[f].max((s / 8) as i32);
+    }
+    let mut mat = 0;
+    let mut pst_mg = 0;
+    let mut pst_eg = 0;
+    let mut phase = 0;
+    let mut bish = [0i32; 2];
+    for white in [true, false] {
+        let sg: i32 = if white { 1 } else { -1 };
+        for kind in 1..=6usize {
+            let mut bb = if white { bt.white[kind] } else { bt.black[kind] };
+            while bb != 0 {
+                let s = bb.trailing_zeros() as usize;
+                bb &= bb - 1;
+                let (r, f) = (s / 8, s % 8);
+                let idx = if white { (7 - r) * 8 + f } else { r * 8 + f };
+                pst_mg += sg * PST_MG[kind - 1][idx];
+                pst_eg += sg * if kind == 6 { KING_EG[idx] } else { PST_MG[kind - 1][idx] };
+                phase += PHASE_W[kind];
+                if kind == 3 {
+                    bish[if white { 0 } else { 1 }] += 1;
+                }
+                let mut v = value(kind as i8);
+                if kind == 4 && !pawn_file[f] {
+                    v += 12;
+                }
+                if (kind == 2 || kind == 3) && matches!(s, 27 | 28 | 35 | 36) {
+                    v += 10;
+                }
+                if kind == 2 && matches!(s, 18 | 21 | 42 | 45) {
+                    v += 6;
+                }
+                if kind == 1 {
+                    if white {
+                        v += 2 * (r as i32 - 1);
+                    } else {
+                        v += 2 * (6 - r as i32);
+                    }
+                    let (ri, fi) = (r as i32, f as i32);
+                    let lo = (fi - 1).max(0) as usize;
+                    let hi = (fi + 1).min(7) as usize;
+                    let passed = if white {
+                        (lo..=hi).all(|ff| max_b[ff] <= ri)
+                    } else {
+                        (lo..=hi).all(|ff| min_w[ff] >= ri)
+                    };
+                    if passed {
+                        let steps = if white { ri - 1 } else { 6 - ri }.clamp(0, 6) as usize;
+                        let b = [0, 5, 10, 20, 35, 60, 100][steps];
+                        pst_mg += sg * b;
+                        pst_eg += sg * (b * 3 / 2);
+                    }
+                }
+                mat += sg * v;
+            }
+        }
+    }
+    // bishop pair bonus
+    if bish[0] >= 2 {
+        pst_mg += 30;
+        pst_eg += 40;
+    }
+    if bish[1] >= 2 {
+        pst_mg -= 30;
+        pst_eg -= 40;
+    }
+    let ph = phase.min(24);
+    mat += (pst_mg * ph + pst_eg * (24 - ph)) / 24;
+    if p.white { mat } else { -mat }
+}
+
+#[cfg(test)]
+fn eval_ref(p: &Pos) -> i32 {
     // pass 1: pawn files, and per file the most advanced black pawn and the least advanced white pawn
     // (for the rook open-file bonus and the passed-pawn test)
     let mut pawn_file = [false; 8];
