@@ -1161,10 +1161,15 @@ fn main() {
                 let mut order = legal_moves(&pos);
                 order.sort_by_key(|(m, _)| std::cmp::Reverse(order_score(&pos, *m)));
                 let mut best_mv: Option<Mv> = order.first().map(|(m, _)| *m);
+                // dynamic clock: a changed best move (depth 4+) doubles the limit; a move stable for 4 iterations stops early (after half the base time)
+                let base_limit = limit;
+                let mut cur_limit = limit;
+                let mut stable = 0u32;
+                let mut prev_mv: Option<Mv> = None;
                 // iterative deepening: root move i searched with noise 0..4 as before
                 for depth in 1..=maxd {
                     // depths 1-3 always complete (fixed depth-3 behaviour); the clock applies from depth 4
-                    ctx.limit = if depth <= 3 { None } else { limit };
+                    ctx.limit = if depth <= 3 { None } else { cur_limit };
                     if let Some(l) = ctx.limit {
                         if ctx.start.elapsed() >= l {
                             break;
@@ -1195,7 +1200,27 @@ fn main() {
                         break;
                     }
                     if let Some((_, m)) = iter_best {
+                        if depth >= 4 {
+                            if prev_mv == Some(m) {
+                                stable += 1;
+                            } else {
+                                stable = 0;
+                                if prev_mv.is_some() {
+                                    if let Some(b) = base_limit {
+                                        cur_limit = Some(b * 2);
+                                    }
+                                }
+                            }
+                        }
+                        prev_mv = Some(m);
                         best_mv = Some(m);
+                        if depth >= 6 && stable >= 4 {
+                            if let Some(b) = base_limit {
+                                if ctx.start.elapsed() >= b / 2 {
+                                    break;
+                                }
+                            }
+                        }
                     }
                 }
                 tt_cache = std::mem::take(&mut ctx.tt);
