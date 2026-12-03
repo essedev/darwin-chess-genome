@@ -1,6 +1,7 @@
 use std::io::{self, BufRead, Write};
 use std::time::{Duration, Instant};
 mod bb;
+mod nn;
 
 const MAXD: u32 = 20;
 
@@ -1163,6 +1164,16 @@ fn main() {
                     Some(m) => writeln!(out, "bestmove {}", mv_str(m)).ok(),
                     None => writeln!(out, "bestmove 0000").ok(),
                 };
+            }
+            "netevalb" => {
+                // analysis: netevalb <64 chars 'a'+v+6> <w|b>; learned eval (side to move)
+                let mut b = [0i8; 64];
+                for (i, c) in toks[1].bytes().enumerate().take(64) {
+                    b[i] = (c as i32 - 97 - 6) as i8;
+                }
+                let t0 = Instant::now();
+                let e = nn::nn_eval(&b, toks[2] == "w");
+                writeln!(out, "netevalb {} {:?}", e, t0.elapsed()).ok();
             }
             "quit" => break,
             _ => {}
