@@ -635,6 +635,8 @@ struct Ctx {
     base: usize,
     // move excluded at the next node only (singular extension search)
     excl: Option<Mv>,
+    // reusable move lists (no allocation per node)
+    pool: Vec<Vec<Mv>>,
 }
 
 const MATE: i32 = 100_000;
@@ -748,7 +750,15 @@ fn order_score(p: &Pos, m: Mv) -> i32 {
 // when in check all legal evasions are searched. The capture depth is capped at QMAX plies.
 const QMAX: u32 = 6;
 
-fn qsearch(p: &Pos, mut alpha: i32, beta: i32, qd: u32, ctx: &mut Ctx) -> i32 {
+fn qsearch(p: &Pos, alpha: i32, beta: i32, qd: u32, ctx: &mut Ctx) -> i32 {
+    let mut v = ctx.pool.pop().unwrap_or_else(|| Vec::with_capacity(64));
+    let r = qsearch_in(p, alpha, beta, qd, ctx, &mut v);
+    v.clear();
+    ctx.pool.push(v);
+    r
+}
+
+fn qsearch_in(p: &Pos, mut alpha: i32, beta: i32, qd: u32, ctx: &mut Ctx, v: &mut Vec<Mv>) -> i32 {
     ctx.nodes += 1;
     if ctx.nodes & 1023 == 0 {
         if let Some(l) = ctx.limit {
@@ -795,18 +805,15 @@ fn qsearch(p: &Pos, mut alpha: i32, beta: i32, qd: u32, ctx: &mut Ctx) -> i32 {
     if stand > alpha {
         alpha = stand;
     }
-    let mut v = Vec::with_capacity(48);
-    gen_moves(p, &mut v, true);
-    let mut caps: Vec<Mv> = v
-        .into_iter()
-        .filter(|m| {
-            let ep_cap = p.b[m.from as usize].abs() == 1 && m.from % 8 != m.to % 8 && p.b[m.to as usize] == 0;
-            m.promo != 0 || p.b[m.to as usize] != 0 || ep_cap
-        })
-        .collect();
-    caps.sort_by_key(|m| std::cmp::Reverse(order_score(p, *m)));
+    v.clear();
+    gen_moves(p, v, true);
+    v.retain(|m| {
+        let ep_cap = p.b[m.from as usize].abs() == 1 && m.from % 8 != m.to % 8 && p.b[m.to as usize] == 0;
+        m.promo != 0 || p.b[m.to as usize] != 0 || ep_cap
+    });
+    v.sort_by_key(|m| std::cmp::Reverse(order_score(p, *m)));
     let mut best = stand;
-    for m in caps {
+    for &m in v.iter() {
         let q = make(p, m);
         if !legal_fast(&q, m, ks, p.white) {
             continue;
@@ -852,7 +859,15 @@ fn search(p: &Pos, depth: u32, alpha: i32, beta: i32, ctx: &mut Ctx) -> i32 {
     r
 }
 
-fn search_node(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx: &mut Ctx) -> i32 {
+fn search_node(p: &Pos, key: u64, depth: u32, alpha: i32, beta: i32, ctx: &mut Ctx) -> i32 {
+    let mut mv = ctx.pool.pop().unwrap_or_else(|| Vec::with_capacity(64));
+    let r = search_node_in(p, key, depth, alpha, beta, ctx, &mut mv);
+    mv.clear();
+    ctx.pool.push(mv);
+    r
+}
+
+fn search_node_in(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx: &mut Ctx, moves: &mut Vec<Mv>) -> i32 {
     let excl = ctx.excl.take();
     ctx.nodes += 1;
     if ctx.nodes & 1023 == 0 {
@@ -890,8 +905,8 @@ fn search_node(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx: &m
     let ek = king_of(p, !p.white);
     let in_chk = ks_own.map_or(false, |k| p.bits.attacked(k, !p.white));
     // pseudo-legal moves: legality is tested (and the child made) only when the loop reaches a move
-    let mut moves: Vec<Mv> = Vec::with_capacity(48);
-    gen_moves(p, &mut moves, false);
+    moves.clear();
+    gen_moves(p, moves, false);
     if !moves.iter().any(|&m| legal_fast(&make(p, m), m, ks_own, p.white)) {
         return if in_chk { -(MATE - ply) } else { 0 };
     }
@@ -921,7 +936,12 @@ fn search_node(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx: &m
         packed[i] = ((keys[i] as i64) << 8) | (255 - i as i64);
     }
     packed[..n].sort_unstable_by(|a, b| b.cmp(a));
-    moves = packed[..n].iter().map(|&x| moves[(255 - (x & 255)) as usize]).collect();
+    let mut tmp = [Mv::default(); 256];
+    for i in 0..n {
+        tmp[i] = moves[(255 - (packed[i] & 255)) as usize];
+    }
+    moves.clear();
+    moves.extend_from_slice(&tmp[..n]);
     // singular extension: if the TT move is much better than every other move (a reduced search
     // without it fails low under a margin), it is searched one ply deeper
     let mut ext = 0;
@@ -1137,7 +1157,7 @@ fn main() {
             }
             "go" => {
                 let (limit, maxd) = parse_go(&toks, pos.white);
-                let mut ctx = Ctx { start: Instant::now(), limit: None, nodes: 0, aborted: false, tt: std::mem::take(&mut tt_cache), hist: vec![0; 8192], killers: vec![[Mv::default(); 2]; 64], path: game_keys.clone(), base: game_keys.len(), excl: None };
+                let mut ctx = Ctx { start: Instant::now(), limit: None, nodes: 0, aborted: false, tt: std::mem::take(&mut tt_cache), hist: vec![0; 8192], killers: vec![[Mv::default(); 2]; 64], path: game_keys.clone(), base: game_keys.len(), excl: None, pool: Vec::new() };
                 let mut order = legal_moves(&pos);
                 order.sort_by_key(|(m, _)| std::cmp::Reverse(order_score(&pos, *m)));
                 let mut best_mv: Option<Mv> = order.first().map(|(m, _)| *m);
