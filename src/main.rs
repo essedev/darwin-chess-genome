@@ -97,11 +97,12 @@ fn push_promos(out: &mut Vec<Mv>, from: usize, to: usize, promo_rank: usize) {
 
 fn gen_moves(p: &Pos, out: &mut Vec<Mv>, caps_only: bool) {
     let side: i8 = if p.white { 1 } else { -1 };
-    for s in 0..64usize {
+    // own pieces in increasing square order (the same order as a scan of all 64 squares)
+    let mut own = if p.white { p.bits.white.iter().fold(0u64, |a, &x| a | x) } else { p.bits.black.iter().fold(0u64, |a, &x| a | x) };
+    while own != 0 {
+        let s = own.trailing_zeros() as usize;
+        own &= own - 1;
         let pc = p.b[s];
-        if pc == 0 || pc.signum() != side {
-            continue;
-        }
         let f = (s % 8) as i32;
         let r = (s / 8) as i32;
         match pc.abs() {
