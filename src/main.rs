@@ -641,6 +641,8 @@ struct Ctx {
     cur: Mv,
     mvstack: Vec<Mv>,
     counter: Vec<Mv>,
+    // capture history [attacker type][victim type][to square]
+    caph: Vec<i32>,
 }
 
 const MATE: i32 = 100_000;
@@ -736,6 +738,13 @@ fn hash(p: &Pos) -> u64 {
 }
 
 // Capture ordering: MVV-LVA, promotions first.
+// capture history index: attacker type, victim type, destination square
+fn cap_idx(p: &Pos, m: Mv) -> usize {
+    let att = p.b[m.from as usize].abs() as usize;
+    let vic = p.b[m.to as usize].abs() as usize;
+    (att * 7 + vic) * 64 + m.to as usize
+}
+
 fn order_score(p: &Pos, m: Mv) -> i32 {
     let mut s = 0;
     if m.promo != 0 {
@@ -931,7 +940,7 @@ fn search_node_in(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx:
             let bonus = if Some(*m) == tt_mv { 1_000_000 } else { 0 };
             let quiet = p.b[m.to as usize] == 0 && m.promo == 0;
             let qs = if !quiet {
-                0
+                ctx.caph[cap_idx(p, *m)] / 8
             } else if *m == kl[0] || *m == kl[1] {
                 8_500
             } else if *m == cm {
@@ -1064,6 +1073,10 @@ fn search_node_in(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx:
                     ctx.killers[kd][1] = ctx.killers[kd][0];
                     ctx.killers[kd][0] = *m;
                 }
+            } else if p.b[m.to as usize] != 0 {
+                let b = (depth * depth) as i32;
+                let ci = cap_idx(p, *m);
+                ctx.caph[ci] += b - ctx.caph[ci] * b / 4096;
             }
             break;
         }
@@ -1175,7 +1188,7 @@ fn main() {
             }
             "go" => {
                 let (limit, maxd) = parse_go(&toks, pos.white);
-                let mut ctx = Ctx { start: Instant::now(), limit: None, nodes: 0, aborted: false, tt: std::mem::take(&mut tt_cache), hist: vec![0; 8192], killers: vec![[Mv::default(); 2]; 64], path: game_keys.clone(), base: game_keys.len(), excl: None, pool: Vec::new(), cur: Mv::default(), mvstack: vec![Mv::default(); 512], counter: vec![Mv::default(); 4096] };
+                let mut ctx = Ctx { start: Instant::now(), limit: None, nodes: 0, aborted: false, tt: std::mem::take(&mut tt_cache), hist: vec![0; 8192], killers: vec![[Mv::default(); 2]; 64], path: game_keys.clone(), base: game_keys.len(), excl: None, pool: Vec::new(), cur: Mv::default(), mvstack: vec![Mv::default(); 512], counter: vec![Mv::default(); 4096], caph: vec![0; 3136] };
                 let mut order = legal_moves(&pos);
                 order.sort_by_key(|(m, _)| std::cmp::Reverse(order_score(&pos, *m)));
                 let mut best_mv: Option<Mv> = order.first().map(|(m, _)| *m);
