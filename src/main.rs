@@ -905,7 +905,8 @@ fn search(p: &Pos, depth: u32, alpha: i32, beta: i32, ctx: &mut Ctx) -> i32 {
         return 0;
     }
     let key = hash(p);
-    if ctx.path.contains(&key) {
+    // the side to move flips each ply, so a repetition is at an even distance: the parent (last) is skipped
+    if ctx.path.iter().rev().skip(1).step_by(2).any(|&k| k == key) {
         return 0;
     }
     ctx.path.push(key);
