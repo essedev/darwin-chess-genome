@@ -951,9 +951,6 @@ fn search_node_in(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx:
     // pseudo-legal moves: legality is tested (and the child made) only when the loop reaches a move
     moves.clear();
     gen_moves(p, moves, false);
-    if !moves.iter().any(|&m| legal_fast(&make(p, m), m, ks_own, p.white)) {
-        return if in_chk { -(MATE - ply) } else { 0 };
-    }
     let side_off = if p.white { 0 } else { 4096 };
     let kd = (depth as usize).min(63);
     let kl = ctx.killers[kd];
@@ -984,6 +981,19 @@ fn search_node_in(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx:
     moves.extend_from_slice(&tb);
     ctx.sbuf = sb;
     ctx.tbuf = tb;
+    // no legal move: mate or stalemate. The first legal child is kept and reused by the loop below.
+    let mut first: Option<(usize, Pos)> = None;
+    for (i, &m) in moves.iter().enumerate() {
+        let q = make(p, m);
+        if legal_fast(&q, m, ks_own, p.white) {
+            first = Some((i, q));
+            break;
+        }
+    }
+    let (fi, fq) = match first {
+        Some(x) => x,
+        None => return if in_chk { -(MATE - ply) } else { 0 },
+    };
     // singular extension: if the TT move is much better than every other move (a reduced search
     // without it fails low under a margin), it is searched one ply deeper
     let mut ext = 0;
@@ -1030,9 +1040,9 @@ fn search_node_in(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx:
     let mut tried: [(u8, u8); 64] = [(0, 0); 64];
     let mut ntried = 0usize;
     let mut li = 0usize;
-    for &mv in moves.iter() {
+    for (mi, &mv) in moves.iter().enumerate() {
         let m = &mv;
-        let qv = make(p, mv);
+        let qv = if mi == fi { fq } else { make(p, mv) };
         if !legal_fast(&qv, mv, ks_own, p.white) {
             continue;
         }
