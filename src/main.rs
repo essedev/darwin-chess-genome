@@ -27,6 +27,8 @@ struct Pos {
     castle: u8, // 1 K, 2 Q, 4 k, 8 q
     ep: i8,     // -1 none
     bits: bb::Bits, // piece bitboards, kept in step with b by put()
+    zp: u64,        // piece-square Zobrist part, kept in step with b by put()
+    st: [i32; 4],   // static eval sums (material+square terms, pst mg, pst eg, phase), kept by put()
 }
 
 fn on(f: i32, r: i32) -> Option<usize> {
@@ -242,9 +244,74 @@ fn castle_mask(s: usize) -> u8 {
 }
 
 fn put(q: &mut Pos, s: usize, v: i8) {
-    bb::tog(&mut q.bits, q.b[s], s);
+    let k = zkeys();
+    let old = q.b[s];
+    if old != 0 {
+        q.zp ^= k[(old + 6) as usize][s];
+        let c = stat(old, s);
+        for j in 0..4 {
+            q.st[j] -= c[j];
+        }
+    }
+    if v != 0 {
+        q.zp ^= k[(v + 6) as usize][s];
+        let c = stat(v, s);
+        for j in 0..4 {
+            q.st[j] += c[j];
+        }
+    }
+    bb::tog(&mut q.bits, old, s);
     q.b[s] = v;
     bb::tog(&mut q.bits, v, s);
+}
+
+// Static eval terms of one piece on square s: [material (incl. square bonuses), pst mg, pst eg, phase].
+// Only terms that depend on the piece and its square alone; rook file and passed pawns are read in eval().
+fn stat(v: i8, s: usize) -> [i32; 4] {
+    if v == 0 {
+        return [0; 4];
+    }
+    let white = v > 0;
+    let kind = v.unsigned_abs() as usize;
+    let sg: i32 = if white { 1 } else { -1 };
+    let (r, f) = (s / 8, s % 8);
+    let idx = if white { (7 - r) * 8 + f } else { r * 8 + f };
+    let mg = sg * PST_MG[kind - 1][idx];
+    let eg = sg * if kind == 6 { KING_EG[idx] } else { PST_MG[kind - 1][idx] };
+    let mut m = value(kind as i8);
+    if (kind == 2 || kind == 3) && matches!(s, 27 | 28 | 35 | 36) {
+        m += 10;
+    }
+    if kind == 2 && matches!(s, 18 | 21 | 42 | 45) {
+        m += 6;
+    }
+    if kind == 1 {
+        m += if white { 2 * (r as i32 - 1) } else { 2 * (6 - r as i32) };
+    }
+    [sg * m, mg, eg, PHASE_W[kind]]
+}
+
+fn st_of(b: &[i8; 64]) -> [i32; 4] {
+    let mut t = [0i32; 4];
+    for (s, &v) in b.iter().enumerate() {
+        let c = stat(v, s);
+        for j in 0..4 {
+            t[j] += c[j];
+        }
+    }
+    t
+}
+
+// Piece-square part of the Zobrist key of a board (the same keys put() updates incrementally).
+fn zp_of(b: &[i8; 64]) -> u64 {
+    let k = zkeys();
+    let mut h = 0u64;
+    for (s, &v) in b.iter().enumerate() {
+        if v != 0 {
+            h ^= k[(v + 6) as usize][s];
+        }
+    }
+    h
 }
 
 fn make(p: &Pos, m: Mv) -> Pos {
@@ -382,7 +449,9 @@ fn parse_fen(fen: &str) -> Option<Pos> {
         let bs = f[3].as_bytes();
         ((bs[0] - b'a') as i32 + 8 * (bs[1] - b'1') as i32) as i8
     };
-    Some(Pos { bits: bb::Bits::from_board(&b), b, white, castle, ep })
+    let zp = zp_of(&b);
+    let st = st_of(&b);
+    Some(Pos { bits: bb::Bits::from_board(&b), b, white, castle, ep, zp, st })
 }
 
 fn parse_move(p: &Pos, s: &str) -> Option<Mv> {
@@ -439,7 +508,8 @@ const KING_EG: [i32; 64] = [-50,-40,-30,-20,-20,-30,-40,-50, -30,-20,-10,0,0,-10
 const PHASE_W: [i32; 7] = [0, 0, 1, 1, 2, 4, 0];
 
 fn eval(p: &Pos) -> i32 {
-    // Same terms as eval_ref, read from the piece bitboards (only occupied squares are visited).
+    // Static terms come from p.st (kept by put()); the rest is read from the bitboards:
+    // pawn files and passed pawns, rooks on files without own pawns, bishop pair.
     // All sums are integers, so the visiting order does not change the result.
     let bt = &p.bits;
     let mut pawn_file = [false; 8];
@@ -461,67 +531,47 @@ fn eval(p: &Pos) -> i32 {
         pawn_file[f] = true;
         max_b[f] = max_b[f].max((s / 8) as i32);
     }
-    let mut mat = 0;
-    let mut pst_mg = 0;
-    let mut pst_eg = 0;
-    let mut phase = 0;
-    let mut bish = [0i32; 2];
+    let mut mat = p.st[0];
+    let mut pst_mg = p.st[1];
+    let mut pst_eg = p.st[2];
+    let phase = p.st[3];
     for white in [true, false] {
         let sg: i32 = if white { 1 } else { -1 };
-        for kind in 1..=6usize {
-            let mut bb = if white { bt.white[kind] } else { bt.black[kind] };
-            while bb != 0 {
-                let s = bb.trailing_zeros() as usize;
-                bb &= bb - 1;
-                let (r, f) = (s / 8, s % 8);
-                let idx = if white { (7 - r) * 8 + f } else { r * 8 + f };
-                pst_mg += sg * PST_MG[kind - 1][idx];
-                pst_eg += sg * if kind == 6 { KING_EG[idx] } else { PST_MG[kind - 1][idx] };
-                phase += PHASE_W[kind];
-                if kind == 3 {
-                    bish[if white { 0 } else { 1 }] += 1;
-                }
-                let mut v = value(kind as i8);
-                if kind == 4 && !pawn_file[f] {
-                    v += 12;
-                }
-                if (kind == 2 || kind == 3) && matches!(s, 27 | 28 | 35 | 36) {
-                    v += 10;
-                }
-                if kind == 2 && matches!(s, 18 | 21 | 42 | 45) {
-                    v += 6;
-                }
-                if kind == 1 {
-                    if white {
-                        v += 2 * (r as i32 - 1);
-                    } else {
-                        v += 2 * (6 - r as i32);
-                    }
-                    let (ri, fi) = (r as i32, f as i32);
-                    let lo = (fi - 1).max(0) as usize;
-                    let hi = (fi + 1).min(7) as usize;
-                    let passed = if white {
-                        (lo..=hi).all(|ff| max_b[ff] <= ri)
-                    } else {
-                        (lo..=hi).all(|ff| min_w[ff] >= ri)
-                    };
-                    if passed {
-                        let steps = if white { ri - 1 } else { 6 - ri }.clamp(0, 6) as usize;
-                        let b = [0, 5, 10, 20, 35, 60, 100][steps];
-                        pst_mg += sg * b;
-                        pst_eg += sg * (b * 3 / 2);
-                    }
-                }
-                mat += sg * v;
+        let mut rb = if white { bt.white[4] } else { bt.black[4] };
+        while rb != 0 {
+            let s = rb.trailing_zeros() as usize;
+            rb &= rb - 1;
+            if !pawn_file[s % 8] {
+                mat += sg * 12;
+            }
+        }
+        let mut pb = if white { bt.white[1] } else { bt.black[1] };
+        while pb != 0 {
+            let s = pb.trailing_zeros() as usize;
+            pb &= pb - 1;
+            let (r, f) = (s / 8, s % 8);
+            let ri = r as i32;
+            let lo = (f as i32 - 1).max(0) as usize;
+            let hi = (f + 1).min(7);
+            let passed = if white {
+                (lo..=hi).all(|ff| max_b[ff] <= ri)
+            } else {
+                (lo..=hi).all(|ff| min_w[ff] >= ri)
+            };
+            if passed {
+                let steps = if white { ri - 1 } else { 6 - ri }.clamp(0, 6) as usize;
+                let b = [0, 5, 10, 20, 35, 60, 100][steps];
+                pst_mg += sg * b;
+                pst_eg += sg * (b * 3 / 2);
             }
         }
     }
     // bishop pair bonus
-    if bish[0] >= 2 {
+    if bt.white[3].count_ones() >= 2 {
         pst_mg += 30;
         pst_eg += 40;
     }
-    if bish[1] >= 2 {
+    if bt.black[3].count_ones() >= 2 {
         pst_mg -= 30;
         pst_eg -= 40;
     }
@@ -622,6 +672,9 @@ fn eval_ref(p: &Pos) -> i32 {
 
 struct Ctx {
     start: Instant,
+    // scratch for move ordering (taken and returned within one node, so no recursion uses it meanwhile)
+    sbuf: Vec<i64>,
+    tbuf: Vec<Mv>,
     limit: Option<Duration>,
     nodes: u64,
     aborted: bool,
@@ -707,22 +760,7 @@ fn zkeys() -> &'static [[u64; 64]; 13] {
 }
 
 fn hash(p: &Pos) -> u64 {
-    let k = zkeys();
-    let mut h: u64 = 0;
-    for kind in 1..7usize {
-        let mut w = p.bits.white[kind];
-        while w != 0 {
-            let s = w.trailing_zeros() as usize;
-            w &= w - 1;
-            h ^= k[kind + 6][s];
-        }
-        let mut bl = p.bits.black[kind];
-        while bl != 0 {
-            let s = bl.trailing_zeros() as usize;
-            bl &= bl - 1;
-            h ^= k[6 - kind][s];
-        }
-    }
+    let mut h: u64 = p.zp;
     if !p.white {
         h ^= 0x5851_F42D_4C95_7F2D;
     }
@@ -914,9 +952,10 @@ fn search_node_in(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx:
     let kd = (depth as usize).min(63);
     let kl = ctx.killers[kd];
     // keys are computed once per move; a stable sort of indices keeps the same order
-    let mut keys = [0i32; 256];
+    let mut sb = std::mem::take(&mut ctx.sbuf);
+    sb.clear();
     for (i, m) in moves.iter().enumerate() {
-        keys[i] = {
+        let key = {
             let bonus = if Some(*m) == tt_mv { 1_000_000 } else { 0 };
             let quiet = p.b[m.to as usize] == 0 && m.promo == 0;
             let qs = if !quiet {
@@ -928,20 +967,17 @@ fn search_node_in(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx:
             };
             order_score(p, *m) + bonus + qs
         };
+        sb.push(((key as i64) << 8) | (255 - i as i64));
     }
     // descending by key, ties in generation order: sort packed (key, index) values
-    let n = moves.len();
-    let mut packed = [0i64; 256];
-    for i in 0..n {
-        packed[i] = ((keys[i] as i64) << 8) | (255 - i as i64);
-    }
-    packed[..n].sort_unstable_by(|a, b| b.cmp(a));
-    let mut tmp = [Mv::default(); 256];
-    for i in 0..n {
-        tmp[i] = moves[(255 - (packed[i] & 255)) as usize];
-    }
+    sb.sort_unstable_by(|a, b| b.cmp(a));
+    let mut tb = std::mem::take(&mut ctx.tbuf);
+    tb.clear();
+    tb.extend(sb.iter().map(|&x| moves[(255 - (x & 255)) as usize]));
     moves.clear();
-    moves.extend_from_slice(&tmp[..n]);
+    moves.extend_from_slice(&tb);
+    ctx.sbuf = sb;
+    ctx.tbuf = tb;
     // singular extension: if the TT move is much better than every other move (a reduced search
     // without it fails low under a margin), it is searched one ply deeper
     let mut ext = 0;
@@ -1157,7 +1193,7 @@ fn main() {
             }
             "go" => {
                 let (limit, maxd) = parse_go(&toks, pos.white);
-                let mut ctx = Ctx { start: Instant::now(), limit: None, nodes: 0, aborted: false, tt: std::mem::take(&mut tt_cache), hist: vec![0; 8192], killers: vec![[Mv::default(); 2]; 64], path: game_keys.clone(), base: game_keys.len(), excl: None, pool: Vec::new() };
+                let mut ctx = Ctx { start: Instant::now(), sbuf: Vec::with_capacity(256), tbuf: Vec::with_capacity(256), limit: None, nodes: 0, aborted: false, tt: std::mem::take(&mut tt_cache), hist: vec![0; 8192], killers: vec![[Mv::default(); 2]; 64], path: game_keys.clone(), base: game_keys.len(), excl: None, pool: Vec::new() };
                 let mut order = legal_moves(&pos);
                 order.sort_by_key(|(m, _)| std::cmp::Reverse(order_score(&pos, *m)));
                 let mut best_mv: Option<Mv> = order.first().map(|(m, _)| *m);
@@ -1223,6 +1259,7 @@ fn main() {
                         }
                     }
                 }
+                eprintln!("nodes {}", ctx.nodes);
                 tt_cache = std::mem::take(&mut ctx.tt);
                 match best_mv {
                     Some(m) => writeln!(out, "bestmove {}", mv_str(m)).ok(),
