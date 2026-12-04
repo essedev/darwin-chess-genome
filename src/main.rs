@@ -827,6 +827,10 @@ fn qsearch_in(p: &Pos, mut alpha: i32, beta: i32, qd: u32, ctx: &mut Ctx, v: &mu
     v.sort_by_key(|m| std::cmp::Reverse(order_score(p, *m)));
     let mut best = stand;
     for &m in v.iter() {
+        let vic = p.b[m.to as usize].abs();
+        if m.promo == 0 && vic != 0 && stand + value(vic) + 200 <= alpha {
+            continue;
+        }
         let q = make(p, m);
         if !legal_fast(&q, m, ks, p.white) {
             continue;
