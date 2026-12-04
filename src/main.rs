@@ -1019,8 +1019,8 @@ fn search_node_in(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx:
     // null-move pruning: if the side to move still fails high after passing (reduction 2),
     // the node is cut; skipped in check and without non-pawn pieces (zugzwang risk)
     if depth >= 3 && beta < 500_000 && !in_chk && excl.is_none() {
-        let side = if p.white { 1 } else { -1 };
-        if p.b.iter().any(|&k| k.signum() == side && (2..=5).contains(&k.abs())) {
+        let bt = if p.white { &p.bits.white } else { &p.bits.black };
+        if bt[2] | bt[3] | bt[4] | bt[5] != 0 {
             let mut np = *p;
             np.white = !p.white;
             np.ep = -1;
