@@ -268,6 +268,12 @@ fn put(q: &mut Pos, s: usize, v: i8) {
 // Static eval terms of one piece on square s: [material (incl. square bonuses), pst mg, pst eg, phase].
 // Only terms that depend on the piece and its square alone; rook file and passed pawns are read in eval().
 fn stat(v: i8, s: usize) -> [i32; 4] {
+    static T: std::sync::OnceLock<Vec<[i32; 4]>> = std::sync::OnceLock::new();
+    let t = T.get_or_init(|| (0..13 * 64).map(|i| stat_calc((i / 64) as i8 - 6, i % 64)).collect());
+    t[(v + 6) as usize * 64 + s]
+}
+
+fn stat_calc(v: i8, s: usize) -> [i32; 4] {
     if v == 0 {
         return [0; 4];
     }
@@ -1259,7 +1265,6 @@ fn main() {
                         }
                     }
                 }
-                eprintln!("nodes {}", ctx.nodes);
                 tt_cache = std::mem::take(&mut ctx.tt);
                 match best_mv {
                     Some(m) => writeln!(out, "bestmove {}", mv_str(m)).ok(),
