@@ -321,25 +321,42 @@ fn zp_of(b: &[i8; 64]) -> u64 {
     h
 }
 
-fn make(p: &Pos, m: Mv) -> Pos {
-    let mut q = *p;
+// Undo record of an in-place move: the squares it changed (old contents, in change order) and the scalar fields.
+#[derive(Clone, Copy)]
+struct Undo {
+    sq: [(u8, i8); 5],
+    n: u8,
+    castle: u8,
+    ep: i8,
+    white: bool,
+}
+
+// Makes m in place (put() keeps bits, zp and st in step); unmake_mv restores q exactly.
+fn make_mut(q: &mut Pos, m: Mv) -> Undo {
+    let mut u = Undo { sq: [(0, 0); 5], n: 0, castle: q.castle, ep: q.ep, white: q.white };
+    let old_ep = q.ep;
     let from = m.from as usize;
     let to = m.to as usize;
     let pc = q.b[from];
     let side = pc.signum();
     let kind = pc.abs();
-    put(&mut q, from, 0);
+    let save = |q: &mut Pos, s: usize, v: i8, u: &mut Undo| {
+        u.sq[u.n as usize] = (s as u8, q.b[s]);
+        u.n += 1;
+        put(q, s, v);
+    };
+    save(q, from, 0, &mut u);
     let cap = q.b[to];
-    if kind == 1 && to as i8 == p.ep && cap == 0 && from % 8 != to % 8 {
-        put(&mut q, (to as i32 - 8 * side as i32) as usize, 0);
+    if kind == 1 && to as i8 == old_ep && cap == 0 && from % 8 != to % 8 {
+        save(q, (to as i32 - 8 * side as i32) as usize, 0, &mut u);
     }
-    put(&mut q, to, if m.promo != 0 { m.promo as i8 * side } else { pc });
+    save(q, to, if m.promo != 0 { m.promo as i8 * side } else { pc }, &mut u);
     if kind == 6 && (to as i32 - from as i32).abs() == 2 {
         match to {
-            6 => { put(&mut q, 7, 0); put(&mut q, 5, 4); }
-            2 => { put(&mut q, 0, 0); put(&mut q, 3, 4); }
-            62 => { put(&mut q, 63, 0); put(&mut q, 61, -4); }
-            58 => { put(&mut q, 56, 0); put(&mut q, 59, -4); }
+            6 => { save(q, 7, 0, &mut u); save(q, 5, 4, &mut u); }
+            2 => { save(q, 0, 0, &mut u); save(q, 3, 4, &mut u); }
+            62 => { save(q, 63, 0, &mut u); save(q, 61, -4, &mut u); }
+            58 => { save(q, 56, 0, &mut u); save(q, 59, -4, &mut u); }
             _ => {}
         }
     }
@@ -349,7 +366,23 @@ fn make(p: &Pos, m: Mv) -> Pos {
         -1
     };
     q.castle &= !(castle_mask(from) | castle_mask(to));
-    q.white = !p.white;
+    q.white = !u.white;
+    u
+}
+
+fn unmake_mv(q: &mut Pos, u: &Undo) {
+    for i in (0..u.n as usize).rev() {
+        let (s, v) = u.sq[i];
+        put(q, s as usize, v);
+    }
+    q.castle = u.castle;
+    q.ep = u.ep;
+    q.white = u.white;
+}
+
+fn make(p: &Pos, m: Mv) -> Pos {
+    let mut q = *p;
+    make_mut(&mut q, m);
     q
 }
 
@@ -983,15 +1016,18 @@ fn search_node_in(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx:
     ctx.sbuf = sb;
     ctx.tbuf = tb;
     // no legal move: mate or stalemate. The first legal child is kept and reused by the loop below.
-    let mut first: Option<(usize, Pos)> = None;
+    // (w stays made after the first legal move; the loop below unmakes it after the child search)
+    let mut w = *p;
+    let mut first: Option<(usize, Undo)> = None;
     for (i, &m) in moves.iter().enumerate() {
-        let q = make(p, m);
-        if legal_fast(&q, m, ks_own, p.white) {
-            first = Some((i, q));
+        let u = make_mut(&mut w, m);
+        if legal_fast(&w, m, ks_own, p.white) {
+            first = Some((i, u));
             break;
         }
+        unmake_mv(&mut w, &u);
     }
-    let (fi, fq) = match first {
+    let (fi, fu) = match first {
         Some(x) => x,
         None => return if in_chk { -(MATE - ply) } else { 0 },
     };
@@ -1043,14 +1079,19 @@ fn search_node_in(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx:
     let mut li = 0usize;
     for (mi, &mv) in moves.iter().enumerate() {
         let m = &mv;
-        let qv = if mi == fi { fq } else { make(p, mv) };
-        if !legal_fast(&qv, mv, ks_own, p.white) {
+        if mi < fi {
+            continue; // illegal (checked in the first-legal search)
+        }
+        let u = if mi == fi { fu } else { make_mut(&mut w, mv) };
+        if mi != fi && !legal_fast(&w, mv, ks_own, p.white) {
+            unmake_mv(&mut w, &u);
             continue;
         }
-        let q = &qv;
+        let q = &w;
         let i = li;
         li += 1;
         if Some(*m) == excl {
+            unmake_mv(&mut w, &u);
             continue;
         }
         // check extension: a move that leaves the opponent in check is searched one ply deeper
@@ -1086,6 +1127,7 @@ fn search_node_in(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx:
             alpha = best;
         }
         if alpha >= beta {
+            unmake_mv(&mut w, &u);
             if quiet {
                 // reward the cutting quiet move, penalise the quiet moves tried before it
                 let b = (depth * depth) as i32;
@@ -1106,6 +1148,7 @@ fn search_node_in(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx:
             tried[ntried] = (m.from, m.to);
             ntried += 1;
         }
+        unmake_mv(&mut w, &u);
     }
     let flag = if best <= orig_alpha {
         UPPER
