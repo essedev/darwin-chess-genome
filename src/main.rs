@@ -1004,9 +1004,15 @@ fn search_node_in(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx:
     if depth == 0 {
         return qsearch(p, alpha, beta, 0, ctx);
     }
-    let idx = (key as usize) & ((1 << TT_BITS) - 1);
+    let base = (key as usize) & ((1 << TT_BITS) - 1) & !1;
     let mut tt_mv: Option<Mv> = None;
-    let e = ctx.tt[idx];
+    let e = if ctx.tt[base].flag != 0 && ctx.tt[base].key == key {
+        ctx.tt[base]
+    } else if ctx.tt[base + 1].flag != 0 && ctx.tt[base + 1].key == key {
+        ctx.tt[base + 1]
+    } else {
+        ctx.tt[base]
+    };
     let ply = ply_of(ctx);
     if e.flag != 0 && e.key == key {
         if e.mv.from != e.mv.to {
@@ -1201,6 +1207,20 @@ fn search_node_in(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx:
         EXACT
     };
     if excl.is_none() {
+        let base = (key as usize) & ((1 << TT_BITS) - 1) & !1;
+        let idx = if ctx.tt[base].flag != 0 && ctx.tt[base].key == key {
+            base
+        } else if ctx.tt[base + 1].flag != 0 && ctx.tt[base + 1].key == key {
+            base + 1
+        } else if ctx.tt[base].flag == 0 {
+            base
+        } else if ctx.tt[base + 1].flag == 0 {
+            base + 1
+        } else if ctx.tt[base].depth <= ctx.tt[base + 1].depth {
+            base
+        } else {
+            base + 1
+        };
         ctx.tt[idx] = TTE { key, score: score_to_tt(best, ply), depth: depth as i16, flag, mv: best_mv };
     }
     best
