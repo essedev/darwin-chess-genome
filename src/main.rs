@@ -724,6 +724,8 @@ struct Ctx {
     killers: Vec<[Mv; 2]>,
     // hashes of the game so far (up to the root) and of the search path
     path: Vec<u64>,
+    // first path index that can repeat the current position (after the last pawn move or capture)
+    lo: usize,
     // number of game hashes before the search: ply = path length minus this
     base: usize,
     // move excluded at the next node only (singular extension search)
@@ -928,7 +930,7 @@ fn search(p: &Pos, depth: u32, alpha: i32, beta: i32, ctx: &mut Ctx) -> i32 {
         return 0;
     }
     let key = hash(p);
-    if ctx.path.contains(&key) {
+    if ctx.path[ctx.lo..].contains(&key) {
         return 0;
     }
     ctx.path.push(key);
@@ -1190,6 +1192,7 @@ fn parse_go(toks: &[&str], white: bool) -> (Option<Duration>, u32) {
 fn main() {
     let mut pos = parse_fen(START_FEN).unwrap();
     let mut game_keys: Vec<u64> = vec![hash(&pos)];
+    let mut game_lo = 0usize;
     // one table for the whole run, reused across moves (no per-move allocation or clearing; entries are keyed by full hash)
     let mut tt_cache: Vec<TTE> = vec![TTE::default(); 1 << TT_BITS];
     let mut rng = Rng(0x9E3779B97F4A7C15);
@@ -1230,16 +1233,23 @@ fn main() {
                     continue;
                 };
                 let mut keys = vec![hash(&p)];
+                let mut lo = 0usize;
                 if toks.get(idx) == Some(&"moves") {
                     for ms in &toks[idx + 1..] {
                         if let Some(m) = parse_move(&p, ms) {
+                            // pawn moves and captures are irreversible: earlier positions cannot repeat
+                            let irr = p.b[m.to as usize] != 0 || p.b[m.from as usize].abs() == 1;
                             p = make(&p, m);
                             keys.push(hash(&p));
+                            if irr {
+                                lo = keys.len() - 1;
+                            }
                         }
                     }
                 }
                 pos = p;
                 game_keys = keys;
+                game_lo = lo;
             }
             "perft" => {
                 let depth: u32 = toks.get(1).and_then(|d| d.parse().ok()).unwrap_or(1);
@@ -1253,7 +1263,7 @@ fn main() {
             }
             "go" => {
                 let (limit, maxd) = parse_go(&toks, pos.white);
-                let mut ctx = Ctx { start: Instant::now(), sbuf: Vec::with_capacity(256), tbuf: Vec::with_capacity(256), limit: None, nodes: 0, aborted: false, tt: std::mem::take(&mut tt_cache), hist: vec![0; 8192], killers: vec![[Mv::default(); 2]; 64], path: game_keys.clone(), base: game_keys.len(), excl: None, pool: Vec::new() };
+                let mut ctx = Ctx { start: Instant::now(), sbuf: Vec::with_capacity(256), tbuf: Vec::with_capacity(256), limit: None, nodes: 0, aborted: false, tt: std::mem::take(&mut tt_cache), hist: vec![0; 8192], killers: vec![[Mv::default(); 2]; 64], path: game_keys.clone(), lo: game_lo, base: game_keys.len(), excl: None, pool: Vec::new() };
                 let mut order = legal_moves(&pos);
                 order.sort_by_key(|(m, _)| std::cmp::Reverse(order_score(&pos, *m)));
                 let mut best_mv: Option<Mv> = order.first().map(|(m, _)| *m);
