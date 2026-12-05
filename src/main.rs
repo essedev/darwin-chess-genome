@@ -547,45 +547,50 @@ const KING_EG: [i32; 64] = [-50,-40,-30,-20,-20,-30,-40,-50, -30,-20,-10,0,0,-10
 // game phase weight per kind (pawn, knight, bishop, rook, queen, king)
 const PHASE_W: [i32; 7] = [0, 0, 1, 1, 2, 4, 0];
 
-fn eval(p: &Pos) -> i32 {
-    // Static terms come from p.st (kept by put()); the rest is read from the bitboards:
-    // pawn files and passed pawns, rooks on files without own pawns, bishop pair.
-    // All sums are integers, so the visiting order does not change the result.
-    let bt = &p.bits;
-    let mut pawn_file = [false; 8];
+// Pawn hash: passed-pawn sums and file masks depend on the pawns alone.
+#[derive(Clone, Copy)]
+struct PawnEnt {
+    wp: u64,
+    bp: u64,
+    mg: i32,
+    eg: i32,
+    files: u8,
+}
+
+const PAWN_HASH_BITS: u32 = 14;
+
+thread_local! {
+    static PAWN_HASH: std::cell::RefCell<Vec<PawnEnt>> = std::cell::RefCell::new(
+        vec![PawnEnt { wp: u64::MAX, bp: u64::MAX, mg: 0, eg: 0, files: 0 }; 1 << PAWN_HASH_BITS]
+    );
+}
+
+// (passed-pawn mg, passed-pawn eg, file mask of all pawns) for the two pawn sets
+fn pawn_terms(wp: u64, bp: u64) -> (i32, i32, u8) {
     let mut max_b = [-1i32; 8]; // highest rank of a black pawn on each file
     let mut min_w = [8i32; 8]; // lowest rank of a white pawn on each file
-    let mut wp = bt.white[1];
-    while wp != 0 {
-        let s = wp.trailing_zeros() as usize;
-        wp &= wp - 1;
+    let mut files = 0u8;
+    let mut w = wp;
+    while w != 0 {
+        let s = w.trailing_zeros() as usize;
+        w &= w - 1;
         let f = s % 8;
-        pawn_file[f] = true;
         min_w[f] = min_w[f].min((s / 8) as i32);
+        files |= 1 << f;
     }
-    let mut bp = bt.black[1];
-    while bp != 0 {
-        let s = bp.trailing_zeros() as usize;
-        bp &= bp - 1;
+    let mut b = bp;
+    while b != 0 {
+        let s = b.trailing_zeros() as usize;
+        b &= b - 1;
         let f = s % 8;
-        pawn_file[f] = true;
         max_b[f] = max_b[f].max((s / 8) as i32);
+        files |= 1 << f;
     }
-    let mut mat = p.st[0];
-    let mut pst_mg = p.st[1];
-    let mut pst_eg = p.st[2];
-    let phase = p.st[3];
+    let mut pst_mg = 0;
+    let mut pst_eg = 0;
     for white in [true, false] {
         let sg: i32 = if white { 1 } else { -1 };
-        let mut rb = if white { bt.white[4] } else { bt.black[4] };
-        while rb != 0 {
-            let s = rb.trailing_zeros() as usize;
-            rb &= rb - 1;
-            if !pawn_file[s % 8] {
-                mat += sg * 12;
-            }
-        }
-        let mut pb = if white { bt.white[1] } else { bt.black[1] };
+        let mut pb = if white { wp } else { bp };
         while pb != 0 {
             let s = pb.trailing_zeros() as usize;
             pb &= pb - 1;
@@ -600,9 +605,45 @@ fn eval(p: &Pos) -> i32 {
             };
             if passed {
                 let steps = if white { ri - 1 } else { 6 - ri }.clamp(0, 6) as usize;
-                let b = [0, 5, 10, 20, 35, 60, 100][steps];
-                pst_mg += sg * b;
-                pst_eg += sg * (b * 3 / 2);
+                let bon = [0, 5, 10, 20, 35, 60, 100][steps];
+                pst_mg += sg * bon;
+                pst_eg += sg * (bon * 3 / 2);
+            }
+        }
+    }
+    (pst_mg, pst_eg, files)
+}
+
+fn eval(p: &Pos) -> i32 {
+    // Static terms come from p.st (kept by put()); the pawn terms come from the pawn hash;
+    // rooks on files without own pawns and the bishop pair are read directly.
+    // All sums are integers, so the visiting order does not change the result.
+    let bt = &p.bits;
+    let (wp, bp) = (bt.white[1], bt.black[1]);
+    let hi = ((wp.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ bp.wrapping_mul(0xC2B2_AE3D_27D4_EB4F)) >> (64 - PAWN_HASH_BITS)) as usize;
+    let (pm, pe, files) = PAWN_HASH.with(|t| {
+        let mut t = t.borrow_mut();
+        let e = t[hi];
+        if e.wp == wp && e.bp == bp {
+            (e.mg, e.eg, e.files)
+        } else {
+            let (mg, eg, files) = pawn_terms(wp, bp);
+            t[hi] = PawnEnt { wp, bp, mg, eg, files };
+            (mg, eg, files)
+        }
+    });
+    let mut mat = p.st[0];
+    let mut pst_mg = p.st[1] + pm;
+    let mut pst_eg = p.st[2] + pe;
+    let phase = p.st[3];
+    for white in [true, false] {
+        let sg: i32 = if white { 1 } else { -1 };
+        let mut rb = if white { bt.white[4] } else { bt.black[4] };
+        while rb != 0 {
+            let s = rb.trailing_zeros() as usize;
+            rb &= rb - 1;
+            if files & (1 << (s % 8)) == 0 {
+                mat += sg * 12;
             }
         }
     }
