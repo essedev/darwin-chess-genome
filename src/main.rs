@@ -931,14 +931,22 @@ fn qsearch_in(p: &Pos, mut alpha: i32, beta: i32, qd: u32, ctx: &mut Ctx, v: &mu
         if qd >= QMAX {
             return eval(p);
         }
-        let mut moves = legal_moves(p);
-        if moves.is_empty() {
-            return -(MATE - ply_of(ctx));
-        }
-        moves.sort_by_key(|(m, _)| std::cmp::Reverse(order_score(p, *m)));
+        // evasions: made and unmade in place on one copy of p; no legal move means mate
+        let mut moves: Vec<Mv> = Vec::with_capacity(48);
+        gen_moves(p, &mut moves, false);
+        moves.sort_by_key(|m| std::cmp::Reverse(order_score(p, *m)));
+        let mut w = *p;
+        let mut any = false;
         let mut best = -1_000_000;
-        for (_, q) in &moves {
-            let s = -qsearch(q, -beta, -alpha, qd + 1, ctx);
+        for &m in moves.iter() {
+            let u = make_mut(&mut w, m);
+            if !legal_fast(&w, m, ks, p.white) {
+                unmake_mv(&mut w, &u);
+                continue;
+            }
+            any = true;
+            let s = -qsearch(&w, -beta, -alpha, qd + 1, ctx);
+            unmake_mv(&mut w, &u);
             if ctx.aborted {
                 return 0;
             }
@@ -951,6 +959,9 @@ fn qsearch_in(p: &Pos, mut alpha: i32, beta: i32, qd: u32, ctx: &mut Ctx, v: &mu
             if alpha >= beta {
                 break;
             }
+        }
+        if !any {
+            return -(MATE - ply_of(ctx));
         }
         return best;
     }
