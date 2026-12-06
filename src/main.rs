@@ -1123,6 +1123,9 @@ fn search_node_in(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx:
     let mut best = -1_000_000;
     let mut best_mv = Mv::default();
     let lmr_ok = depth >= 3 && !in_chk;
+    // futility pruning: a quiet non-checking move at shallow depth cannot raise alpha when the
+    // static eval plus a depth margin stays below it (skipped once a move has been searched)
+    let fut_eval = if depth <= 3 && !in_chk && alpha.abs() < MATE_BOUND { eval(p) } else { 0 };
     let mut tried: [(u8, u8); 64] = [(0, 0); 64];
     let mut ntried = 0usize;
     let mut li = 0usize;
@@ -1152,6 +1155,10 @@ fn search_node_in(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx:
         // late move reduction: quiet moves after the first three are searched one ply shallower
         // on a null window, and again at full depth only if they beat alpha
         let quiet = p.b[m.to as usize] == 0 && m.promo == 0;
+        if quiet && !chk && i > 0 && depth <= 3 && best > -MATE_BOUND && fut_eval + 120 * depth as i32 <= alpha {
+            unmake_mv(&mut w, &u);
+            continue;
+        }
         let s = if i >= 3 && lmr_ok && quiet && !chk {
             // logarithmic reduction: grows with depth and move number, at least one ply
             let red = ((depth as f64).ln() * ((i + 1) as f64).ln() / 2.0) as u32;
