@@ -969,12 +969,16 @@ fn qsearch_in(p: &Pos, mut alpha: i32, beta: i32, qd: u32, ctx: &mut Ctx, v: &mu
     });
     v.sort_by_key(|m| std::cmp::Reverse(order_score(p, *m)));
     let mut best = stand;
+    // captures are made and unmade in place on one copy of p (no Pos copy per capture)
+    let mut w = *p;
     for &m in v.iter() {
-        let q = make(p, m);
-        if !legal_fast(&q, m, ks, p.white) {
+        let u = make_mut(&mut w, m);
+        if !legal_fast(&w, m, ks, p.white) {
+            unmake_mv(&mut w, &u);
             continue;
         }
-        let s = -qsearch(&q, -beta, -alpha, qd + 1, ctx);
+        let s = -qsearch(&w, -beta, -alpha, qd + 1, ctx);
+        unmake_mv(&mut w, &u);
         if ctx.aborted {
             return 0;
         }
