@@ -673,21 +673,6 @@ fn pawn_terms(wp: u64, bp: u64) -> (i32, i32, u8, u64) {
     (pst_mg, pst_eg, files, passers)
 }
 
-// mobility of a knight, bishop, rook or queen on s: attacked squares not occupied by own pieces (bitboards)
-fn mobility_bb(bt: &bb::Bits, s: usize, kind: usize, white: bool) -> i32 {
-    let wocc = bt.white.iter().fold(0u64, |a, &b| a | b);
-    let bocc = bt.black.iter().fold(0u64, |a, &b| a | b);
-    let occ = wocc | bocc;
-    let own = if white { wocc } else { bocc };
-    let att = match kind {
-        2 => bb::tables().knight[s],
-        3 => bb::slide(s, occ, &DIAG),
-        4 => bb::slide(s, occ, &ORTH),
-        _ => bb::slide(s, occ, &DIAG) | bb::slide(s, occ, &ORTH),
-    };
-    (att & !own).count_ones() as i32
-}
-
 fn eval(p: &Pos) -> i32 {
     // Static terms come from p.st (kept by put()); the pawn terms come from the pawn hash;
     // rooks on files without own pawns and the bishop pair are read directly.
@@ -758,26 +743,6 @@ fn eval(p: &Pos) -> i32 {
     }
     mat += threat_term(bt);
     let ph = phase.min(24);
-    // mobility: knights, bishops, rooks, queens (bitboards; the reference eval uses the same function)
-    {
-        const BASE: [i32; 4] = [4, 6, 6, 13];
-        const MG: [i32; 4] = [4, 4, 2, 1];
-        const EG: [i32; 4] = [4, 5, 4, 2];
-        let bt = &p.bits;
-        for white in [true, false] {
-            let sg: i32 = if white { 1 } else { -1 };
-            for kind in 2..=5usize {
-                let mut pcs = if white { bt.white[kind] } else { bt.black[kind] };
-                while pcs != 0 {
-                    let s = pcs.trailing_zeros() as usize;
-                    pcs &= pcs - 1;
-                    let m = mobility_bb(bt, s, kind, white) - BASE[kind - 2];
-                    pst_mg += sg * MG[kind - 2] * m;
-                    pst_eg += sg * EG[kind - 2] * m;
-                }
-            }
-        }
-    }
     mat += (pst_mg * ph + pst_eg * (24 - ph)) / 24;
     if p.white { mat } else { -mat }
 }
@@ -956,26 +921,6 @@ fn eval_ref(p: &Pos) -> i32 {
     }
     mat += threat_ref(p);
     let ph = phase.min(24);
-    // mobility: knights, bishops, rooks, queens (bitboards; the reference eval uses the same function)
-    {
-        const BASE: [i32; 4] = [4, 6, 6, 13];
-        const MG: [i32; 4] = [4, 4, 2, 1];
-        const EG: [i32; 4] = [4, 5, 4, 2];
-        let bt = &p.bits;
-        for white in [true, false] {
-            let sg: i32 = if white { 1 } else { -1 };
-            for kind in 2..=5usize {
-                let mut pcs = if white { bt.white[kind] } else { bt.black[kind] };
-                while pcs != 0 {
-                    let s = pcs.trailing_zeros() as usize;
-                    pcs &= pcs - 1;
-                    let m = mobility_bb(bt, s, kind, white) - BASE[kind - 2];
-                    pst_mg += sg * MG[kind - 2] * m;
-                    pst_eg += sg * EG[kind - 2] * m;
-                }
-            }
-        }
-    }
     mat += (pst_mg * ph + pst_eg * (24 - ph)) / 24;
     if p.white { mat } else { -mat }
 }
