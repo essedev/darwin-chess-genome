@@ -814,9 +814,67 @@ fn eval_ref(p: &Pos) -> i32 {
         pst_mg -= 30;
         pst_eg -= 40;
     }
+    mat += threat_ref(p);
     let ph = phase.min(24);
     mat += (pst_mg * ph + pst_eg * (24 - ph)) / 24;
     if p.white { mat } else { -mat }
+}
+
+// square-by-square reference of threat_term (white-positive)
+#[cfg(test)]
+fn threat_ref(p: &Pos) -> i32 {
+    // att[colour][kind]: squares attacked by pawns (kind 0) or knights (kind 1) of colour 0 = white, 1 = black
+    let mut att = [[[false; 64]; 2]; 2];
+    for (s, &k) in p.b.iter().enumerate() {
+        let (r, f) = ((s / 8) as i32, (s % 8) as i32);
+        let c = if k > 0 { 0 } else { 1 };
+        if k == 1 || k == -1 {
+            let dr = if c == 0 { 1 } else { -1 };
+            for df in [-1, 1] {
+                let (nr, nf) = (r + dr, f + df);
+                if (0..8).contains(&nr) && (0..8).contains(&nf) {
+                    att[c][0][(nr * 8 + nf) as usize] = true;
+                }
+            }
+        }
+        if k == 2 || k == -2 {
+            for (dr, df) in [(1, 2), (2, 1), (2, -1), (1, -2), (-1, -2), (-2, -1), (-2, 1), (-1, 2)] {
+                let (nr, nf) = (r + dr, f + df);
+                if (0..8).contains(&nr) && (0..8).contains(&nf) {
+                    att[c][1][(nr * 8 + nf) as usize] = true;
+                }
+            }
+        }
+    }
+    let mut score = 0;
+    for (s, &k) in p.b.iter().enumerate() {
+        if k == 0 {
+            continue;
+        }
+        let kind = k.abs();
+        let me = if k > 0 { 0 } else { 1 };
+        let enemy = 1 - me;
+        let pa = att[enemy][0][s];
+        let na = att[enemy][1][s];
+        let mut pen = 0;
+        if pa {
+            pen += match kind {
+                2 | 3 => 30,
+                4 => 50,
+                5 => 80,
+                _ => 0,
+            };
+        }
+        if na {
+            pen += match kind {
+                4 => 30,
+                5 => 50,
+                _ => 0,
+            };
+        }
+        score -= if k > 0 { pen } else { -pen };
+    }
+    score
 }
 
 struct Ctx {
