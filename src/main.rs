@@ -773,6 +773,7 @@ struct Ctx {
     excl: Option<Mv>,
     // reusable move lists (no allocation per node)
     pool: Vec<Vec<Mv>>,
+    kpool: Vec<Vec<i64>>,
 }
 
 const MATE: i32 = 100_000;
@@ -982,13 +983,33 @@ fn search(p: &Pos, depth: u32, alpha: i32, beta: i32, ctx: &mut Ctx) -> i32 {
 
 fn search_node(p: &Pos, key: u64, depth: u32, alpha: i32, beta: i32, ctx: &mut Ctx) -> i32 {
     let mut mv = ctx.pool.pop().unwrap_or_else(|| Vec::with_capacity(64));
-    let r = search_node_in(p, key, depth, alpha, beta, ctx, &mut mv);
+    let mut kb = ctx.kpool.pop().unwrap_or_else(|| Vec::with_capacity(64));
+    let r = search_node_in(p, key, depth, alpha, beta, ctx, &mut mv, &mut kb);
     mv.clear();
     ctx.pool.push(mv);
+    kb.clear();
+    ctx.kpool.push(kb);
     r
 }
 
-fn search_node_in(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx: &mut Ctx, moves: &mut Vec<Mv>) -> i32 {
+// Move at sorted position i: position 0 is the largest key (a scan); the rest is sorted once, on the first request past 0.
+fn nth_move(sb: &mut [i64], moves: &[Mv], i: usize, sorted: &mut bool) -> Mv {
+    if i == 0 {
+        let mut j = 0;
+        for k in 1..sb.len() {
+            if sb[k] > sb[j] {
+                j = k;
+            }
+        }
+        sb.swap(0, j);
+    } else if !*sorted {
+        sb[1..].sort_unstable_by(|a, b| b.cmp(a));
+        *sorted = true;
+    }
+    moves[(255 - (sb[i] & 255)) as usize]
+}
+
+fn search_node_in(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx: &mut Ctx, moves: &mut Vec<Mv>, sb: &mut Vec<i64>) -> i32 {
     let excl = ctx.excl.take();
     ctx.nodes += 1;
     if ctx.nodes & 1023 == 0 {
@@ -1038,7 +1059,6 @@ fn search_node_in(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx:
     let kd = (depth as usize).min(63);
     let kl = ctx.killers[kd];
     // keys are computed once per move; a stable sort of indices keeps the same order
-    let mut sb = std::mem::take(&mut ctx.sbuf);
     sb.clear();
     for (i, m) in moves.iter().enumerate() {
         let key = {
@@ -1055,20 +1075,14 @@ fn search_node_in(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx:
         };
         sb.push(((key as i64) << 8) | (255 - i as i64));
     }
-    // descending by key, ties in generation order: sort packed (key, index) values
-    sb.sort_unstable_by(|a, b| b.cmp(a));
-    let mut tb = std::mem::take(&mut ctx.tbuf);
-    tb.clear();
-    tb.extend(sb.iter().map(|&x| moves[(255 - (x & 255)) as usize]));
-    moves.clear();
-    moves.extend_from_slice(&tb);
-    ctx.sbuf = sb;
-    ctx.tbuf = tb;
+    // the move order is picked lazily by nth_move (keys are unique, so the order equals a full descending sort)
+    let mut sorted = false;
     // no legal move: mate or stalemate. The first legal child is kept and reused by the loop below.
     // (w stays made after the first legal move; the loop below unmakes it after the child search)
     let mut w = *p;
     let mut first: Option<(usize, Undo)> = None;
-    for (i, &m) in moves.iter().enumerate() {
+    for i in 0..moves.len() {
+        let m = nth_move(sb, moves, i, &mut sorted);
         let u = make_mut(&mut w, m);
         if legal_fast(&w, m, ks_own, p.white) {
             first = Some((i, u));
@@ -1129,7 +1143,8 @@ fn search_node_in(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx:
     let mut tried: [(u8, u8); 64] = [(0, 0); 64];
     let mut ntried = 0usize;
     let mut li = 0usize;
-    for (mi, &mv) in moves.iter().enumerate() {
+    for mi in 0..moves.len() {
+        let mv = nth_move(sb, moves, mi, &mut sorted);
         let m = &mv;
         if mi < fi {
             continue; // illegal (checked in the first-legal search)
@@ -1331,7 +1346,7 @@ fn main() {
             }
             "go" => {
                 let (limit, maxd) = parse_go(&toks, pos.white);
-                let mut ctx = Ctx { start: Instant::now(), sbuf: Vec::with_capacity(256), tbuf: Vec::with_capacity(256), limit: None, nodes: 0, aborted: false, tt: std::mem::take(&mut tt_cache), hist: vec![0; 8192], killers: vec![[Mv::default(); 2]; 64], path: game_keys.clone(), lo: game_lo, base: game_keys.len(), excl: None, pool: Vec::new() };
+                let mut ctx = Ctx { start: Instant::now(), sbuf: Vec::with_capacity(256), tbuf: Vec::with_capacity(256), limit: None, nodes: 0, aborted: false, tt: std::mem::take(&mut tt_cache), hist: vec![0; 8192], killers: vec![[Mv::default(); 2]; 64], path: game_keys.clone(), lo: game_lo, base: game_keys.len(), excl: None, pool: Vec::new(), kpool: Vec::new() };
                 let mut order = legal_moves(&pos);
                 order.sort_by_key(|(m, _)| std::cmp::Reverse(order_score(&pos, *m)));
                 let mut best_mv: Option<Mv> = order.first().map(|(m, _)| *m);
