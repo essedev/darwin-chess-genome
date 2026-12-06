@@ -1,6 +1,8 @@
 use std::io::{self, BufRead, Write};
 use std::time::{Duration, Instant};
 mod bb;
+mod nnue;
+const USE_NNUE: bool = true;
 
 const MAXD: u32 = 20;
 
@@ -29,6 +31,7 @@ struct Pos {
     bits: bb::Bits, // piece bitboards, kept in step with b by put()
     zp: u64,        // piece-square Zobrist part, kept in step with b by put()
     st: [i32; 4],   // static eval sums (material+square terms, pst mg, pst eg, phase), kept by put()
+    acc: [[i32; nnue::NH]; 2], // NNUE accumulators (white view, black view), kept by put()
 }
 
 fn on(f: i32, r: i32) -> Option<usize> {
@@ -264,6 +267,14 @@ fn put(q: &mut Pos, s: usize, v: i8) {
     bb::tog(&mut q.bits, old, s);
     q.b[s] = v;
     bb::tog(&mut q.bits, v, s);
+    if USE_NNUE {
+        if old != 0 {
+            nnue::update(&mut q.acc, old, s, false);
+        }
+        if v != 0 {
+            nnue::update(&mut q.acc, v, s, true);
+        }
+    }
 }
 
 // Static eval terms of one piece on square s: [material (incl. square bonuses), pst mg, pst eg, phase].
@@ -491,7 +502,8 @@ fn parse_fen(fen: &str) -> Option<Pos> {
     };
     let zp = zp_of(&b);
     let st = st_of(&b);
-    Some(Pos { bits: bb::Bits::from_board(&b), b, white, castle, ep, zp, st })
+    let acc = nnue::refresh(&b);
+    Some(Pos { bits: bb::Bits::from_board(&b), b, white, castle, ep, zp, st, acc })
 }
 
 fn parse_move(p: &Pos, s: &str) -> Option<Mv> {
@@ -615,6 +627,9 @@ fn pawn_terms(wp: u64, bp: u64) -> (i32, i32, u8) {
 }
 
 fn eval(p: &Pos) -> i32 {
+    if USE_NNUE {
+        return nnue::eval(&p.acc, p.white);
+    }
     // Static terms come from p.st (kept by put()); the pawn terms come from the pawn hash;
     // rooks on files without own pawns and the bishop pair are read directly.
     // All sums are integers, so the visiting order does not change the result.
@@ -934,12 +949,15 @@ fn qsearch_in(p: &Pos, mut alpha: i32, beta: i32, qd: u32, ctx: &mut Ctx, v: &mu
     });
     v.sort_by_key(|m| std::cmp::Reverse(order_score(p, *m)));
     let mut best = stand;
+    let mut q = *p;
     for &m in v.iter() {
-        let q = make(p, m);
+        let u = make_mut(&mut q, m);
         if !legal_fast(&q, m, ks, p.white) {
+            unmake_mv(&mut q, &u);
             continue;
         }
         let s = -qsearch(&q, -beta, -alpha, qd + 1, ctx);
+        unmake_mv(&mut q, &u);
         if ctx.aborted {
             return 0;
         }
@@ -1400,5 +1418,14 @@ fn main() {
             _ => {}
         }
         out.flush().ok();
+    }
+}
+
+#[cfg(test)]
+mod nnue_debug {
+    #[test]
+    fn print_startpos_eval() {
+        let p = super::parse_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1").unwrap();
+        println!("NNUE_START {}", super::eval(&p));
     }
 }

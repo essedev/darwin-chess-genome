@@ -210,6 +210,9 @@ mod eval_tests {
 
     #[test]
     fn bitboard_eval_matches_reference_on_random_games() {
+        if crate::USE_NNUE {
+            return; // the hand eval reference does not apply to the NNUE eval
+        }
         let mut seed: u64 = 0x2545F4914F6CDD1D;
         let mut next = move || {
             seed ^= seed << 13;
