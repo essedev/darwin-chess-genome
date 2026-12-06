@@ -70,6 +70,7 @@ struct Pos {
     bits: bb::Bits, // piece bitboards, kept in step with b by put()
     zp: u64,        // piece-square Zobrist part, kept in step with b by put()
     st: [i32; 4],   // static eval sums (material+square terms, pst mg, pst eg, phase), kept by put()
+    hm: u8,         // halfmove clock: plies since the last pawn move or capture (fifty-move rule)
 }
 
 fn on(f: i32, r: i32) -> Option<usize> {
@@ -363,11 +364,12 @@ struct Undo {
     castle: u8,
     ep: i8,
     white: bool,
+    hm: u8,
 }
 
 // Makes m in place (put() keeps bits, zp and st in step); unmake_mv restores q exactly.
 fn make_mut(q: &mut Pos, m: Mv) -> Undo {
-    let mut u = Undo { sq: [(0, 0); 5], n: 0, castle: q.castle, ep: q.ep, white: q.white };
+    let mut u = Undo { sq: [(0, 0); 5], n: 0, castle: q.castle, ep: q.ep, white: q.white, hm: q.hm };
     let old_ep = q.ep;
     let from = m.from as usize;
     let to = m.to as usize;
@@ -400,6 +402,7 @@ fn make_mut(q: &mut Pos, m: Mv) -> Undo {
         -1
     };
     q.castle &= !(castle_mask(from) | castle_mask(to));
+    q.hm = if kind == 1 || cap != 0 { 0 } else { q.hm.saturating_add(1) };
     q.white = !u.white;
     u
 }
@@ -412,6 +415,7 @@ fn unmake_mv(q: &mut Pos, u: &Undo) {
     q.castle = u.castle;
     q.ep = u.ep;
     q.white = u.white;
+    q.hm = u.hm;
 }
 
 fn make(p: &Pos, m: Mv) -> Pos {
@@ -525,7 +529,8 @@ fn parse_fen(fen: &str) -> Option<Pos> {
     };
     let zp = zp_of(&b);
     let st = st_of(&b);
-    Some(Pos { bits: bb::Bits::from_board(&b), b, white, castle, ep, zp, st })
+    let hm = f.get(4).and_then(|t| t.parse::<u8>().ok()).unwrap_or(0);
+    Some(Pos { bits: bb::Bits::from_board(&b), b, white, castle, ep, zp, st, hm })
 }
 
 fn parse_move(p: &Pos, s: &str) -> Option<Mv> {
@@ -1215,6 +1220,10 @@ fn search(p: &Pos, depth: u32, alpha: i32, beta: i32, ctx: &mut Ctx) -> i32 {
         }
     }
     if ctx.aborted {
+        return 0;
+    }
+    // fifty-move rule (not at the root): 100 plies without a pawn move or capture is a draw
+    if ctx.path.len() > ctx.base && p.hm >= 100 {
         return 0;
     }
     let key = hash(p);
