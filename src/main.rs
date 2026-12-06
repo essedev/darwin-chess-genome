@@ -589,18 +589,20 @@ struct PawnEnt {
     mg: i32,
     eg: i32,
     files: u8,
+    passers: u64,
 }
 
 const PAWN_HASH_BITS: u32 = 14;
 
 thread_local! {
     static PAWN_HASH: std::cell::RefCell<Vec<PawnEnt>> = std::cell::RefCell::new(
-        vec![PawnEnt { wp: u64::MAX, bp: u64::MAX, mg: 0, eg: 0, files: 0 }; 1 << PAWN_HASH_BITS]
+        vec![PawnEnt { wp: u64::MAX, bp: u64::MAX, mg: 0, eg: 0, files: 0, passers: 0 }; 1 << PAWN_HASH_BITS]
     );
 }
 
 // (passed-pawn mg, passed-pawn eg, file mask of all pawns) for the two pawn sets
-fn pawn_terms(wp: u64, bp: u64) -> (i32, i32, u8) {
+fn pawn_terms(wp: u64, bp: u64) -> (i32, i32, u8, u64) {
+    let mut passers = 0u64;
     let mut max_b = [-1i32; 8]; // highest rank of a black pawn on each file
     let mut min_w = [8i32; 8]; // lowest rank of a white pawn on each file
     let mut files = 0u8;
@@ -637,15 +639,53 @@ fn pawn_terms(wp: u64, bp: u64) -> (i32, i32, u8) {
             } else {
                 (lo..=hi).all(|ff| min_w[ff] >= ri)
             };
+            if !passed {
+                // backward pawn: no friendly pawn on an adjacent file at or behind it, and its stop square is attacked by an enemy pawn
+                let mut support = false;
+                let mut att = false;
+                for ff in [f as i32 - 1, f as i32 + 1] {
+                    if !(0..=7).contains(&ff) {
+                        continue;
+                    }
+                    let ff = ff as usize;
+                    if white {
+                        support |= min_w[ff] <= ri;
+                        att |= ri + 2 <= 7 && (bp >> (((ri + 2) * 8) as u32 + ff as u32)) & 1 == 1;
+                    } else {
+                        support |= max_b[ff] >= ri;
+                        att |= ri - 2 >= 0 && (wp >> (((ri - 2) * 8) as u32 + ff as u32)) & 1 == 1;
+                    }
+                }
+                if !support && att {
+                    pst_mg -= sg * 8;
+                    pst_eg -= sg * 6;
+                }
+            }
             if passed {
                 let steps = if white { ri - 1 } else { 6 - ri }.clamp(0, 6) as usize;
                 let bon = [0, 5, 10, 20, 35, 60, 100][steps];
                 pst_mg += sg * bon;
                 pst_eg += sg * (bon * 3 / 2);
+                passers |= 1u64 << s;
             }
         }
     }
-    (pst_mg, pst_eg, files)
+    (pst_mg, pst_eg, files, passers)
+}
+
+// mobility of a knight, bishop, rook or queen on s: attacked squares not occupied by own pieces (bitboards)
+fn mobility_bb(bt: &bb::Bits, s: usize, kind: usize, white: bool) -> i32 {
+    let wocc = bt.white.iter().fold(0u64, |a, &b| a | b);
+    let bocc = bt.black.iter().fold(0u64, |a, &b| a | b);
+    let occ = wocc | bocc;
+    let own = if white { wocc } else { bocc };
+    let att = match kind {
+        2 => bb::tables().knight[s],
+        3 => bb::slide(s, occ, &DIAG),
+        4 => bb::slide(s, occ, &ORTH),
+        _ => bb::slide(s, occ, &DIAG) | bb::slide(s, occ, &ORTH),
+    };
+    (att & !own).count_ones() as i32
 }
 
 fn eval(p: &Pos) -> i32 {
@@ -655,15 +695,15 @@ fn eval(p: &Pos) -> i32 {
     let bt = &p.bits;
     let (wp, bp) = (bt.white[1], bt.black[1]);
     let hi = ((wp.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ bp.wrapping_mul(0xC2B2_AE3D_27D4_EB4F)) >> (64 - PAWN_HASH_BITS)) as usize;
-    let (pm, pe, files) = PAWN_HASH.with(|t| {
+    let (pm, pe, files, passers) = PAWN_HASH.with(|t| {
         let mut t = t.borrow_mut();
         let e = t[hi];
         if e.wp == wp && e.bp == bp {
-            (e.mg, e.eg, e.files)
+            (e.mg, e.eg, e.files, e.passers)
         } else {
-            let (mg, eg, files) = pawn_terms(wp, bp);
-            t[hi] = PawnEnt { wp, bp, mg, eg, files };
-            (mg, eg, files)
+            let (mg, eg, files, passers) = pawn_terms(wp, bp);
+            t[hi] = PawnEnt { wp, bp, mg, eg, files, passers };
+            (mg, eg, files, passers)
         }
     });
     let mut mat = p.st[0];
@@ -679,6 +719,32 @@ fn eval(p: &Pos) -> i32 {
             if files & (1 << (s % 8)) == 0 {
                 mat += sg * 12;
             }
+            // rook on the seventh rank (second rank for black)
+            if (s / 8 == 6 && white) || (s / 8 == 1 && !white) {
+                mat += sg * 15;
+            }
+        }
+    }
+    // passed pawns (endgame): own king's distance to the pawn against the enemy king's distance to the promotion square
+    {
+        let (wk, bk) = (bt.white[6].trailing_zeros() as usize, bt.black[6].trailing_zeros() as usize);
+        let cheb = |a: usize, c: usize| {
+            let dr = (a / 8) as i32 - (c / 8) as i32;
+            let df = (a % 8) as i32 - (c % 8) as i32;
+            dr.abs().max(df.abs())
+        };
+        let mut pp = passers;
+        while pp != 0 {
+            let s = pp.trailing_zeros() as usize;
+            pp &= pp - 1;
+            let (r, f) = ((s / 8) as i32, s % 8);
+            if (bt.white[1] >> s) & 1 == 1 {
+                let steps = (r - 1).clamp(0, 6);
+                pst_eg += (cheb(bk, 56 + f) - cheb(wk, s)).clamp(-3, 3) * steps;
+            } else {
+                let steps = (6 - r).clamp(0, 6);
+                pst_eg -= (cheb(wk, f) - cheb(bk, s)).clamp(-3, 3) * steps;
+            }
         }
     }
     // bishop pair bonus
@@ -692,6 +758,26 @@ fn eval(p: &Pos) -> i32 {
     }
     mat += threat_term(bt);
     let ph = phase.min(24);
+    // mobility: knights, bishops, rooks, queens (bitboards; the reference eval uses the same function)
+    {
+        const BASE: [i32; 4] = [4, 6, 6, 13];
+        const MG: [i32; 4] = [4, 4, 2, 1];
+        const EG: [i32; 4] = [4, 5, 4, 2];
+        let bt = &p.bits;
+        for white in [true, false] {
+            let sg: i32 = if white { 1 } else { -1 };
+            for kind in 2..=5usize {
+                let mut pcs = if white { bt.white[kind] } else { bt.black[kind] };
+                while pcs != 0 {
+                    let s = pcs.trailing_zeros() as usize;
+                    pcs &= pcs - 1;
+                    let m = mobility_bb(bt, s, kind, white) - BASE[kind - 2];
+                    pst_mg += sg * MG[kind - 2] * m;
+                    pst_eg += sg * EG[kind - 2] * m;
+                }
+            }
+        }
+    }
     mat += (pst_mg * ph + pst_eg * (24 - ph)) / 24;
     if p.white { mat } else { -mat }
 }
@@ -736,7 +822,14 @@ fn eval_ref(p: &Pos) -> i32 {
     let mut pawn_file = [false; 8];
     let mut max_b = [-1i32; 8]; // highest rank of a black pawn on each file
     let mut min_w = [8i32; 8]; // lowest rank of a white pawn on each file
+    let mut wk = 0usize; // king squares, for the king-distance part of the passed-pawn bonus
+    let mut bk = 0usize;
     for (s, &k) in p.b.iter().enumerate() {
+        if k == 6 {
+            wk = s;
+        } else if k == -6 {
+            bk = s;
+        }
         if k == 1 {
             let f = s % 8;
             pawn_file[f] = true;
@@ -772,6 +865,10 @@ fn eval_ref(p: &Pos) -> i32 {
         if kind == 4 && !pawn_file[f] {
             v += 12;
         }
+        // rook on the seventh rank (second rank for black)
+        if kind == 4 && (r == 6 && k > 0 || r == 1 && k < 0) {
+            v += 15;
+        }
         // small centre bonus for knights and bishops
         if (kind == 2 || kind == 3) && matches!(s, 27 | 28 | 35 | 36) {
             v += 10;
@@ -796,11 +893,54 @@ fn eval_ref(p: &Pos) -> i32 {
             } else {
                 (lo..=hi).all(|ff| min_w[ff] >= ri)
             };
+            if !passed {
+                // backward pawns: no friendly pawn on an adjacent file level or behind, and the stop square
+                // is attacked by an enemy pawn
+                let (ri, fi) = (r as i32, f as i32);
+                let lo = (fi - 1).max(0);
+                let hi = (fi + 1).min(7);
+                let mut adj = [-1i32; 2];
+                let mut na = 0;
+                for ff in lo..=hi {
+                    if ff != fi {
+                        adj[na] = ff;
+                        na += 1;
+                    }
+                }
+                if k > 0 {
+                    let support = (0..na).any(|i| min_w[adj[i] as usize] <= ri);
+                    if !support && ri + 2 <= 7 {
+                        let att = (0..na).any(|i| p.b[((ri + 2) * 8 + adj[i]) as usize] == -1);
+                        if att {
+                            pst_mg -= 8;
+                            pst_eg -= 6;
+                        }
+                    }
+                } else {
+                    let support = (0..na).any(|i| max_b[adj[i] as usize] >= ri);
+                    if !support && ri - 2 >= 0 {
+                        let att = (0..na).any(|i| p.b[((ri - 2) * 8 + adj[i]) as usize] == 1);
+                        if att {
+                            pst_mg += 8;
+                            pst_eg += 6;
+                        }
+                    }
+                }
+            }
             if passed {
                 let steps = if k > 0 { ri - 1 } else { 6 - ri }.clamp(0, 6) as usize;
                 let b = [0, 5, 10, 20, 35, 60, 100][steps];
+                // endgame: the enemy king's distance to the promotion square minus the own king's
+                // distance to the pawn; a far enemy king makes the pawn stronger
+                let (ko, ke, prom) = if k > 0 { (wk, bk, 7 * 8 + f) } else { (bk, wk, f) };
+                let cheb = |a: usize, c: usize| {
+                    let dr = (a / 8) as i32 - (c / 8) as i32;
+                    let df = (a % 8) as i32 - (c % 8) as i32;
+                    dr.abs().max(df.abs())
+                };
+                let kd = (cheb(ke, prom) - cheb(ko, s)).clamp(-3, 3) * steps as i32;
                 pst_mg += if k > 0 { b } else { -b };
-                pst_eg += if k > 0 { b * 3 / 2 } else { -b * 3 / 2 };
+                pst_eg += if k > 0 { b * 3 / 2 + kd } else { -b * 3 / 2 - kd };
             }
         }
         mat += if k > 0 { v } else { -v };
@@ -816,6 +956,26 @@ fn eval_ref(p: &Pos) -> i32 {
     }
     mat += threat_ref(p);
     let ph = phase.min(24);
+    // mobility: knights, bishops, rooks, queens (bitboards; the reference eval uses the same function)
+    {
+        const BASE: [i32; 4] = [4, 6, 6, 13];
+        const MG: [i32; 4] = [4, 4, 2, 1];
+        const EG: [i32; 4] = [4, 5, 4, 2];
+        let bt = &p.bits;
+        for white in [true, false] {
+            let sg: i32 = if white { 1 } else { -1 };
+            for kind in 2..=5usize {
+                let mut pcs = if white { bt.white[kind] } else { bt.black[kind] };
+                while pcs != 0 {
+                    let s = pcs.trailing_zeros() as usize;
+                    pcs &= pcs - 1;
+                    let m = mobility_bb(bt, s, kind, white) - BASE[kind - 2];
+                    pst_mg += sg * MG[kind - 2] * m;
+                    pst_eg += sg * EG[kind - 2] * m;
+                }
+            }
+        }
+    }
     mat += (pst_mg * ph + pst_eg * (24 - ph)) / 24;
     if p.white { mat } else { -mat }
 }
