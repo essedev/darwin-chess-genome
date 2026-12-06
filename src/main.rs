@@ -656,6 +656,29 @@ fn eval(p: &Pos) -> i32 {
         pst_mg -= 30;
         pst_eg -= 40;
     }
+    // king danger (same rule as eval_ref): enemy minor/rook/queen within two squares of a king
+    let mut att = [0i32; 2]; // [0]: attackers of the white king, [1]: attackers of the black king
+    for white in [true, false] {
+        let ks = if white { bt.black[6] } else { bt.white[6] };
+        if ks == 0 {
+            continue;
+        }
+        let s0 = ks.trailing_zeros() as i32;
+        let (kr, kf) = (s0 / 8, s0 % 8);
+        for kind in 2..=5usize {
+            let mut pcs = if white { bt.white[kind] } else { bt.black[kind] };
+            while pcs != 0 {
+                let s = pcs.trailing_zeros() as i32;
+                pcs &= pcs - 1;
+                if (s / 8 - kr).abs() <= 2 && (s % 8 - kf).abs() <= 2 {
+                    let w = [0, 0, 2, 2, 3, 5][kind];
+                    if white { att[1] += w } else { att[0] += w }
+                }
+            }
+        }
+    }
+    // quadratic penalty for an attacked king (middlegame term through pst_mg)
+    pst_mg += (att[1] * att[1] - att[0] * att[0]) / 2;
     let ph = phase.min(24);
     mat += (pst_mg * ph + pst_eg * (24 - ph)) / 24;
     if p.white { mat } else { -mat }
@@ -668,8 +691,14 @@ fn eval_ref(p: &Pos) -> i32 {
     let mut pawn_file = [false; 8];
     let mut max_b = [-1i32; 8]; // highest rank of a black pawn on each file
     let mut min_w = [8i32; 8]; // lowest rank of a white pawn on each file
+    let mut wk_s: i32 = -1; // square of the white king (-1 if absent)
+    let mut bk_s: i32 = -1; // square of the black king
     for (s, &k) in p.b.iter().enumerate() {
-        if k == 1 {
+        if k == 6 {
+            wk_s = s as i32;
+        } else if k == -6 {
+            bk_s = s as i32;
+        } else if k == 1 {
             let f = s % 8;
             pawn_file[f] = true;
             min_w[f] = min_w[f].min((s / 8) as i32);
@@ -685,6 +714,7 @@ fn eval_ref(p: &Pos) -> i32 {
     let mut pst_eg = 0;
     let mut phase = 0;
     let mut bish = [0i32; 2]; // bishops per side (white, black)
+    let mut att = [0i32; 2]; // weight of enemy pieces near the white (0) and black (1) king
     for (s, &k) in p.b.iter().enumerate() {
         if k == 0 {
             continue;
@@ -696,6 +726,17 @@ fn eval_ref(p: &Pos) -> i32 {
         pst_mg += sg * PST_MG[kind - 1][idx];
         pst_eg += sg * if kind == 6 { KING_EG[idx] } else { PST_MG[kind - 1][idx] };
         phase += PHASE_W[kind];
+        // king danger: enemy minor/rook/queen within two squares of our king
+        if (2..=5).contains(&kind) {
+            let ks = if k > 0 { bk_s } else { wk_s };
+            if ks >= 0 {
+                let (kr, kf) = (ks / 8, ks % 8);
+                if (r as i32 - kr).abs() <= 2 && (f as i32 - kf).abs() <= 2 {
+                    let w = [0, 0, 2, 2, 3, 5][kind];
+                    if k > 0 { att[1] += w } else { att[0] += w }
+                }
+            }
+        }
         if kind == 3 {
             bish[if k > 0 { 0 } else { 1 }] += 1;
         }
@@ -746,6 +787,7 @@ fn eval_ref(p: &Pos) -> i32 {
         pst_mg -= 30;
         pst_eg -= 40;
     }
+    pst_mg += (att[1] * att[1] - att[0] * att[0]) / 2;
     let ph = phase.min(24);
     mat += (pst_mg * ph + pst_eg * (24 - ph)) / 24;
     if p.white { mat } else { -mat }
