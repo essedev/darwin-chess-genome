@@ -546,6 +546,8 @@ const PST_MG: [[i32; 64]; 6] = [
 const KING_EG: [i32; 64] = [-50,-40,-30,-20,-20,-30,-40,-50, -30,-20,-10,0,0,-10,-20,-30, -30,-10,20,30,30,20,-10,-30, -30,-10,30,40,40,30,-10,-30, -30,-10,30,40,40,30,-10,-30, -30,-10,20,30,30,20,-10,-30, -30,-30,0,0,0,0,-30,-30, -50,-30,-30,-30,-30,-30,-30,-50];
 // game phase weight per kind (pawn, knight, bishop, rook, queen, king)
 const PHASE_W: [i32; 7] = [0, 0, 1, 1, 2, 4, 0];
+// penalty per minor/major piece that the other side attacks and nobody defends (by kind)
+const HANG_W: [i32; 7] = [0, 0, 20, 20, 30, 40, 0];
 
 // Pawn hash: passed-pawn sums and file masks depend on the pawns alone.
 #[derive(Clone, Copy)]
@@ -656,6 +658,13 @@ fn eval(p: &Pos) -> i32 {
         pst_mg -= 30;
         pst_eg -= 40;
     }
+    // hanging pieces: attacked by the other side and not defended
+    let (aw, ab) = (bt.attack_union(true), bt.attack_union(false));
+    for k in 2..=5 {
+        let w = HANG_W[k] * ((bt.white[k] & ab & !aw).count_ones() as i32);
+        let b = HANG_W[k] * ((bt.black[k] & aw & !ab).count_ones() as i32);
+        mat += b - w;
+    }
     let ph = phase.min(24);
     mat += (pst_mg * ph + pst_eg * (24 - ph)) / 24;
     if p.white { mat } else { -mat }
@@ -745,6 +754,17 @@ fn eval_ref(p: &Pos) -> i32 {
     if bish[1] >= 2 {
         pst_mg -= 30;
         pst_eg -= 40;
+    }
+    // hanging pieces (same term as eval)
+    for (s, &k) in p.b.iter().enumerate() {
+        let kind = k.unsigned_abs() as usize;
+        if k == 0 || !(2..=5).contains(&kind) {
+            continue;
+        }
+        let white = k > 0;
+        if attacked(&p.b, s, !white) && !attacked(&p.b, s, white) {
+            mat += if white { -HANG_W[kind] } else { HANG_W[kind] };
+        }
     }
     let ph = phase.min(24);
     mat += (pst_mg * ph + pst_eg * (24 - ph)) / 24;

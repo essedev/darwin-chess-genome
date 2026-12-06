@@ -167,6 +167,49 @@ impl Bits {
     }
 }
 
+const NOT_A_FILE: u64 = 0xfefe_fefe_fefe_fefe;
+const NOT_H_FILE: u64 = 0x7f7f_7f7f_7f7f_7f7f;
+
+impl Bits {
+    /// Union of the squares attacked by all pieces of one colour (both colours give the occupancy).
+    pub fn attack_union(&self, white: bool) -> u64 {
+        let t = tables();
+        let rt = rays();
+        let p = if white { &self.white } else { &self.black };
+        let occ = self.occ();
+        let mut a = if white {
+            ((p[1] & NOT_H_FILE) << 9) | ((p[1] & NOT_A_FILE) << 7)
+        } else {
+            ((p[1] & NOT_H_FILE) >> 7) | ((p[1] & NOT_A_FILE) >> 9)
+        };
+        let mut n = p[2];
+        while n != 0 {
+            let s = n.trailing_zeros() as usize;
+            n &= n - 1;
+            a |= t.knight[s];
+        }
+        let mut kg = p[6];
+        while kg != 0 {
+            let s = kg.trailing_zeros() as usize;
+            kg &= kg - 1;
+            a |= t.king[s];
+        }
+        let mut d = p[3] | p[5];
+        while d != 0 {
+            let s = d.trailing_zeros() as usize;
+            d &= d - 1;
+            a |= ray_att(rt, 2, s, occ) | ray_att(rt, 3, s, occ) | ray_att(rt, 6, s, occ) | ray_att(rt, 7, s, occ);
+        }
+        let mut o = p[4] | p[5];
+        while o != 0 {
+            let s = o.trailing_zeros() as usize;
+            o &= o - 1;
+            a |= ray_att(rt, 0, s, occ) | ray_att(rt, 1, s, occ) | ray_att(rt, 4, s, occ) | ray_att(rt, 5, s, occ);
+        }
+        a
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
