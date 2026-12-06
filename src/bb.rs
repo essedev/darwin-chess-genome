@@ -158,13 +158,35 @@ impl Bits {
             return true;
         }
         let rt = rays();
-        let diag = ray_att(rt, 2, s, occ) | ray_att(rt, 3, s, occ) | ray_att(rt, 6, s, occ) | ray_att(rt, 7, s, occ);
-        if diag & (p[3] | p[5]) != 0 {
+        if diag_hq(rt, occ, s) & (p[3] | p[5]) != 0 {
             return true;
         }
-        let orth = ray_att(rt, 0, s, occ) | ray_att(rt, 1, s, occ) | ray_att(rt, 4, s, occ) | ray_att(rt, 5, s, occ);
-        orth & (p[4] | p[5]) != 0
+        orth_hq(rt, occ, s) & (p[4] | p[5]) != 0
     }
+}
+
+/// Bishop-direction attacks from s (hyperbola quintessence; same sets as ray_att on directions 2,3,6,7).
+#[inline]
+fn diag_hq(rt: &Rays, occ: u64, s: usize) -> u64 {
+    let bit = 1u64 << s;
+    hq(occ, bit, rt.r[2][s] | rt.r[6][s] | bit) | hq(occ, bit, rt.r[3][s] | rt.r[7][s] | bit)
+}
+
+/// Rook-direction attacks from s (hyperbola quintessence; same sets as ray_att on directions 0,1,4,5).
+#[inline]
+fn orth_hq(rt: &Rays, occ: u64, s: usize) -> u64 {
+    let bit = 1u64 << s;
+    hq(occ, bit, rt.r[0][s] | rt.r[4][s] | bit) | hq(occ, bit, rt.r[1][s] | rt.r[5][s] | bit)
+}
+
+/// One line through s: mask is the whole line including s (bit). Returns the attacked squares on the line (s excluded),
+/// stopping at the first blocker in each direction.
+#[inline]
+fn hq(occ: u64, bit: u64, mask: u64) -> u64 {
+    let o = occ & mask;
+    let fwd = o.wrapping_sub(bit.wrapping_mul(2));
+    let rev = o.reverse_bits().wrapping_sub(bit.reverse_bits().wrapping_mul(2)).reverse_bits();
+    (fwd ^ rev) & mask & !bit
 }
 
 #[cfg(test)]
@@ -232,5 +254,26 @@ mod eval_tests {
             }
         }
         assert!(checked > 1000);
+    }
+}
+
+#[cfg(test)]
+mod hq_tests {
+    use super::*;
+    #[test]
+    fn hq_matches_rays() {
+        let rt = rays();
+        let mut x: u64 = 0x1234_5678_9abc_def1;
+        for _ in 0..200_000 {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            let occ = x & x.rotate_left(29) & x.rotate_left(11);
+            let s = (x % 64) as usize;
+            let rays_d = ray_att(rt, 2, s, occ) | ray_att(rt, 3, s, occ) | ray_att(rt, 6, s, occ) | ray_att(rt, 7, s, occ);
+            let rays_o = ray_att(rt, 0, s, occ) | ray_att(rt, 1, s, occ) | ray_att(rt, 4, s, occ) | ray_att(rt, 5, s, occ);
+            assert_eq!(diag_hq(rt, occ, s), rays_d, "diag s={} occ={:x}", s, occ);
+            assert_eq!(orth_hq(rt, occ, s), rays_o, "orth s={} occ={:x}", s, occ);
+        }
     }
 }
