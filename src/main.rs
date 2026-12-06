@@ -9,8 +9,49 @@ const MAXD: u32 = 20;
 
 const KN: [(i32, i32); 8] = [(1, 2), (2, 1), (2, -1), (1, -2), (-1, -2), (-2, -1), (-2, 1), (-1, 2)];
 const KG: [(i32, i32); 8] = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)];
+const KG8: [(i32, i32); 8] = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)];
 const DIAG: [(i32, i32); 4] = [(1, 1), (1, -1), (-1, 1), (-1, -1)];
 const ORTH: [(i32, i32); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
+// Precomputed rays per square and direction (squares in step order), for knight/king (one step) and sliders.
+// Directions 0..4 are DIAG, 4..8 ORTH, so a bishop uses 0..4, a rook 4..8 and a queen 0..8 (as before).
+const DIRS8: [(i32, i32); 8] = [(1, 1), (1, -1), (-1, 1), (-1, -1), (1, 0), (-1, 0), (0, 1), (0, -1)];
+#[derive(Clone, Copy)]
+struct Ray {
+    n: u8,
+    sq: [u8; 7],
+}
+const fn build_rays(dirs: &[(i32, i32); 8], slide: bool) -> [[Ray; 8]; 64] {
+    let mut out = [[Ray { n: 0, sq: [0; 7] }; 8]; 64];
+    let mut s = 0;
+    while s < 64 {
+        let f = (s % 8) as i32;
+        let r = (s / 8) as i32;
+        let mut d = 0;
+        while d < 8 {
+            let (dx, dy) = dirs[d];
+            let mut x = f + dx;
+            let mut y = r + dy;
+            let mut n = 0;
+            while x >= 0 && x < 8 && y >= 0 && y < 8 {
+                out[s][d].sq[n] = (y * 8 + x) as u8;
+                n += 1;
+                if !slide {
+                    break;
+                }
+                x += dx;
+                y += dy;
+            }
+            out[s][d].n = n as u8;
+            d += 1;
+        }
+        s += 1;
+    }
+    out
+}
+const KN8: [(i32, i32); 8] = [(1, 2), (2, 1), (2, -1), (1, -2), (-1, -2), (-2, -1), (-2, 1), (-1, 2)];
+static KNT: [[Ray; 8]; 64] = build_rays(&KN8, false);
+static KGT: [[Ray; 8]; 64] = build_rays(&KG8, false);
+static RAYS: [[Ray; 8]; 64] = build_rays(&DIRS8, true);
 const START_FEN: &str = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -130,20 +171,24 @@ fn gen_moves(p: &Pos, out: &mut Vec<Mv>, caps_only: bool) {
                 }
             }
             2 => {
-                for (dx, dy) in KN {
-                    if let Some(t) = on(f + dx, r + dy) {
-                        if p.b[t].signum() != side && (!caps_only || p.b[t] != 0) {
-                            out.push(Mv { from: s as u8, to: t as u8, promo: 0 });
-                        }
+                for ray in KNT[s].iter() {
+                    if ray.n == 0 {
+                        continue;
+                    }
+                    let t = ray.sq[0] as usize;
+                    if p.b[t].signum() != side && (!caps_only || p.b[t] != 0) {
+                        out.push(Mv { from: s as u8, to: t as u8, promo: 0 });
                     }
                 }
             }
             6 => {
-                for (dx, dy) in KG {
-                    if let Some(t) = on(f + dx, r + dy) {
-                        if p.b[t].signum() != side && (!caps_only || p.b[t] != 0) {
-                            out.push(Mv { from: s as u8, to: t as u8, promo: 0 });
-                        }
+                for ray in KGT[s].iter() {
+                    if ray.n == 0 {
+                        continue;
+                    }
+                    let t = ray.sq[0] as usize;
+                    if p.b[t].signum() != side && (!caps_only || p.b[t] != 0) {
+                        out.push(Mv { from: s as u8, to: t as u8, promo: 0 });
                     }
                 }
                 let opp_white = !p.white;
@@ -195,23 +240,14 @@ fn gen_moves(p: &Pos, out: &mut Vec<Mv>, caps_only: bool) {
                 }
             }
             kind => {
-                let mut dirs = [(0i32, 0i32); 8];
-                let mut nd = 0;
-                if kind != 4 {
-                    for &d in DIAG.iter() {
-                        dirs[nd] = d;
-                        nd += 1;
-                    }
-                }
-                if kind != 3 {
-                    for &d in ORTH.iter() {
-                        dirs[nd] = d;
-                        nd += 1;
-                    }
-                }
-                for &(dx, dy) in &dirs[..nd] {
-                    let (mut x, mut y) = (f + dx, r + dy);
-                    while let Some(t) = on(x, y) {
+                let (d0, d1) = match kind {
+                    3 => (0, 4),
+                    4 => (4, 8),
+                    _ => (0, 8),
+                };
+                for ray in RAYS[s][d0..d1].iter() {
+                    for &t8 in &ray.sq[..ray.n as usize] {
+                        let t = t8 as usize;
                         let q = p.b[t];
                         if q == 0 {
                             if !caps_only {
@@ -223,8 +259,6 @@ fn gen_moves(p: &Pos, out: &mut Vec<Mv>, caps_only: bool) {
                             }
                             break;
                         }
-                        x += dx;
-                        y += dy;
                     }
                 }
             }
