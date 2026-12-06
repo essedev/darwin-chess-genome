@@ -690,9 +690,43 @@ fn eval(p: &Pos) -> i32 {
         pst_mg -= 30;
         pst_eg -= 40;
     }
+    mat += threat_term(bt);
     let ph = phase.min(24);
     mat += (pst_mg * ph + pst_eg * (24 - ph)) / 24;
     if p.white { mat } else { -mat }
+}
+
+const FILE_A: u64 = 0x0101_0101_0101_0101;
+const FILE_H: u64 = 0x8080_8080_8080_8080;
+
+// Penalty for pieces attacked by a pawn or knight of the other side and worth more than the attacker
+// (white-positive). Pawn: minor 30, rook 50, queen 80. Knight: rook 30, queen 50.
+fn threat_term(bt: &bb::Bits) -> i32 {
+    let t = bb::tables();
+    let mut score = 0i32;
+    for side in [true, false] {
+        let sg: i32 = if side { 1 } else { -1 };
+        let (own, opp) = if side { (&bt.white, &bt.black) } else { (&bt.black, &bt.white) };
+        let pa = if side {
+            ((opp[1] & !FILE_A) >> 9) | ((opp[1] & !FILE_H) >> 7)
+        } else {
+            ((opp[1] & !FILE_H) << 9) | ((opp[1] & !FILE_A) << 7)
+        };
+        let mut na = 0u64;
+        let mut k = opp[2];
+        while k != 0 {
+            let s = k.trailing_zeros() as usize;
+            k &= k - 1;
+            na |= t.knight[s];
+        }
+        let pen = ((own[2] | own[3]) & pa).count_ones() as i32 * 30
+            + (own[4] & pa).count_ones() as i32 * 50
+            + (own[5] & pa).count_ones() as i32 * 80
+            + (own[4] & na).count_ones() as i32 * 30
+            + (own[5] & na).count_ones() as i32 * 50;
+        score -= sg * pen;
+    }
+    score
 }
 
 #[cfg(test)]
