@@ -1240,6 +1240,52 @@ fn order_score(p: &Pos, m: Mv) -> i32 {
     s
 }
 
+// Static exchange evaluation of a capture (or en passant): the material swing for the side to move when both
+// sides keep recapturing on the target square with their least valuable attacker, each side stopping when a
+// recapture loses. Non-capture moves give 0. The king counts as 10000 (it never wins a recapture sequence).
+fn see(p: &Pos, m: Mv) -> i32 {
+    let to = m.to as usize;
+    let from = m.from as usize;
+    let ep = p.b[to] == 0;
+    let mut pv = [0i32; 32]; // pv[j]: value of the piece captured at stage j
+    pv[0] = if ep { 100 } else { value(p.b[to].abs()) };
+    let mut occ = p.bits.occ() ^ (1u64 << from);
+    if ep {
+        let cap = if p.white { to - 8 } else { to + 8 };
+        occ &= !(1u64 << cap);
+    }
+    let kv = |k: i8| if k == 6 { 10_000 } else { value(k) };
+    let mut ap = kv(p.b[from].abs()); // value of the piece now standing on the target square
+    let mut cnt = 1usize;
+    let mut white = !p.white;
+    loop {
+        if cnt >= 31 {
+            break;
+        }
+        let att = bb::all_attackers(&p.bits, occ, to) & occ;
+        let own = if white { &p.bits.white } else { &p.bits.black };
+        let mut found = None;
+        for k in 1..7 {
+            let s = att & own[k];
+            if s != 0 {
+                found = Some((s & s.wrapping_neg(), k as i8));
+                break;
+            }
+        }
+        let Some((bit, k)) = found else { break };
+        pv[cnt] = ap;
+        cnt += 1;
+        ap = kv(k);
+        occ ^= bit;
+        white = !white;
+    }
+    let mut net = 0; // net gain of the side making capture j, for j = cnt down to 1
+    for j in (1..cnt).rev() {
+        net = (pv[j] - net).max(0);
+    }
+    pv[0] - net
+}
+
 // Quiescence at the leaves: captures and promotions only (MVV-LVA), stand-pat when not in check;
 // when in check all legal evasions are searched. The capture depth is capped at QMAX plies.
 const QMAX: u32 = 6;
@@ -1316,6 +1362,7 @@ fn qsearch_in(p: &Pos, mut alpha: i32, beta: i32, qd: u32, ctx: &mut Ctx, v: &mu
         let ep_cap = p.b[m.from as usize].abs() == 1 && m.from % 8 != m.to % 8 && p.b[m.to as usize] == 0;
         m.promo != 0 || p.b[m.to as usize] != 0 || ep_cap
     });
+    v.retain(|m| m.promo != 0 || see(p, *m) >= 0);
     v.sort_by_key(|m| std::cmp::Reverse(order_score(p, *m)));
     let mut best = stand;
     // captures are made and unmade in place on one copy of p (no Pos copy per capture)
@@ -1462,7 +1509,9 @@ fn search_node_in(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx:
             } else {
                 ctx.hist[side_off + m.from as usize * 64 + m.to as usize]
             };
-            order_score(p, *m) + bonus + qs
+            // captures that lose material in exchange order go after the quiet moves
+            let bad = if !quiet && m.promo == 0 && see(p, *m) < 0 { -40_000 } else { 0 };
+            order_score(p, *m) + bonus + qs + bad
         };
         sb.push(((key as i64) << 8) | (255 - i as i64));
     }
@@ -1981,5 +2030,26 @@ fn main() {
             _ => {}
         }
         out.flush().ok();
+    }
+}
+
+#[cfg(test)]
+mod see_tests {
+    use super::*;
+    fn s(fen: &str, mv: &str) -> i32 {
+        let p = parse_fen(fen).unwrap();
+        let m = parse_move(&p, mv).unwrap();
+        see(&p, m)
+    }
+    #[test]
+    fn see_basics() {
+        // rook takes a pawn defended by a pawn: 100 - 500
+        assert_eq!(s("4k3/1p6/2p5/8/8/8/8/2R1K3 w - - 0 1", "c1c6"), -400);
+        // rook takes an undefended pawn: 100
+        assert_eq!(s("4k3/8/8/2p5/8/8/8/2R1K3 w - - 0 1", "c1c5"), 100);
+        // pawn takes queen: 900
+        assert_eq!(s("4k3/8/8/3q4/4P3/8/8/4K3 w - - 0 1", "e4d5"), 900);
+        // queen takes pawn defended by a rook behind a queen battery: 100 - 900 + 500 = -300 (rook recaptures after queen x-ray)
+        assert_eq!(s("3r2k1/8/8/3p4/8/8/3Q4/3R2K1 w - - 0 1", "d2d5"), 100 - 900 + 500);
     }
 }

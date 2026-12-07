@@ -189,6 +189,18 @@ fn hq(occ: u64, bit: u64, mask: u64) -> u64 {
     (fwd ^ rev) & mask & !bit
 }
 
+/// All pieces of either colour attacking square s given occupancy occ (the caller masks with occ).
+pub fn all_attackers(b: &Bits, occ: u64, s: usize) -> u64 {
+    let t = tables();
+    let rt = rays();
+    let mut a = (t.pawn[1][s] & b.white[1]) | (t.pawn[0][s] & b.black[1]);
+    a |= t.knight[s] & (b.white[2] | b.black[2]);
+    a |= t.king[s] & (b.white[6] | b.black[6]);
+    a |= diag_hq(rt, occ, s) & (b.white[3] | b.black[3] | b.white[5] | b.black[5]);
+    a |= orth_hq(rt, occ, s) & (b.white[4] | b.black[4] | b.white[5] | b.black[5]);
+    a & occ
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
