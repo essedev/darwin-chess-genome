@@ -356,7 +356,7 @@ const fn stat_calc(v: i8, s: usize) -> [i32; 4] {
     let idx = if white { (7 - r) * 8 + f } else { r * 8 + f };
     let mg = sg * PST_MG[kind - 1][idx];
     let eg = sg * if kind == 6 { KING_EG[idx] } else { PST_MG[kind - 1][idx] };
-    let mut m = eval_value(kind as i8);
+    let mut m = value(kind as i8);
     if (kind == 2 || kind == 3) && matches!(s, 27 | 28 | 35 | 36) {
         m += 10;
     }
@@ -595,17 +595,6 @@ const fn value(kind: i8) -> i32 {
         4 => 500,
         5 => 900,
         _ => 0,
-    }
-}
-
-// Eval-only material (cand_mat s264): pieces at 0.8x of the search values (fit on depth-7 labels).
-const fn eval_value(kind: i8) -> i32 {
-    match kind {
-        2 => 256,
-        3 => 264,
-        4 => 400,
-        5 => 720,
-        _ => value(kind),
     }
 }
 
@@ -877,7 +866,7 @@ fn eval_ref(p: &Pos) -> i32 {
         if kind == 3 {
             bish[if k > 0 { 0 } else { 1 }] += 1;
         }
-        let mut v = eval_value(k.abs());
+        let mut v = value(k.abs());
         // bonus for rooks on open files
         if kind == 4 && !pawn_file[f] {
             v += 12;
