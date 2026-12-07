@@ -52,6 +52,30 @@ const KN8: [(i32, i32); 8] = [(1, 2), (2, 1), (2, -1), (1, -2), (-1, -2), (-2, -
 static KNT: [[Ray; 8]; 64] = build_rays(&KN8, false);
 static KGT: [[Ray; 8]; 64] = build_rays(&KG8, false);
 static RAYS: [[Ray; 8]; 64] = build_rays(&DIRS8, true);
+// Full ray bitboards per direction and square (no blocker), for the bitboard slider generation.
+const fn build_masks(dirs: &[(i32, i32); 8]) -> [[u64; 64]; 8] {
+    let mut out = [[0u64; 64]; 8];
+    let mut d = 0;
+    while d < 8 {
+        let mut s = 0;
+        while s < 64 {
+            let (dx, dy) = dirs[d];
+            let mut x = (s % 8) as i32 + dx;
+            let mut y = (s / 8) as i32 + dy;
+            let mut m = 0u64;
+            while x >= 0 && x < 8 && y >= 0 && y < 8 {
+                m |= 1u64 << (y * 8 + x);
+                x += dx;
+                y += dy;
+            }
+            out[d][s] = m;
+            s += 1;
+        }
+        d += 1;
+    }
+    out
+}
+static RAYM: [[u64; 64]; 8] = build_masks(&DIRS8);
 const START_FEN: &str = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -141,6 +165,8 @@ fn gen_moves(p: &Pos, out: &mut Vec<Mv>, caps_only: bool) {
     let side: i8 = if p.white { 1 } else { -1 };
     // own pieces in increasing square order (the same order as a scan of all 64 squares)
     let mut own = if p.white { p.bits.white.iter().fold(0u64, |a, &x| a | x) } else { p.bits.black.iter().fold(0u64, |a, &x| a | x) };
+    let own_bb = own;
+    let all_occ = p.bits.occ();
     while own != 0 {
         let s = own.trailing_zeros() as usize;
         own &= own - 1;
@@ -246,20 +272,20 @@ fn gen_moves(p: &Pos, out: &mut Vec<Mv>, caps_only: bool) {
                     4 => (4, 8),
                     _ => (0, 8),
                 };
-                for ray in RAYS[s][d0..d1].iter() {
-                    for &t8 in &ray.sq[..ray.n as usize] {
-                        let t = t8 as usize;
-                        let q = p.b[t];
-                        if q == 0 {
-                            if !caps_only {
-                                out.push(Mv { from: s as u8, to: t as u8, promo: 0 });
-                            }
-                        } else {
-                            if q.signum() != side {
-                                out.push(Mv { from: s as u8, to: t as u8, promo: 0 });
-                            }
-                            break;
-                        }
+                // bitboard rays, same order as the mailbox walk: per direction, nearest square first
+                for d in d0..d1 {
+                    let mut a = RAYM[d][s];
+                    let bl = a & all_occ;
+                    let fwd = DIRS8[d].0 + 8 * DIRS8[d].1 > 0;
+                    if bl != 0 {
+                        let idx = if fwd { bl.trailing_zeros() } else { 63 - bl.leading_zeros() } as usize;
+                        a &= !RAYM[d][idx];
+                    }
+                    let mut t = if caps_only { a & (all_occ & !own_bb) } else { a & !own_bb };
+                    while t != 0 {
+                        let b = if fwd { t.trailing_zeros() } else { 63 - t.leading_zeros() } as usize;
+                        t &= !(1u64 << b);
+                        out.push(Mv { from: s as u8, to: b as u8, promo: 0 });
                     }
                 }
             }
@@ -841,7 +867,7 @@ fn eval_ref(p: &Pos) -> i32 {
         if kind == 3 {
             bish[if k > 0 { 0 } else { 1 }] += 1;
         }
-        let mut v = value(k.abs());
+        let mut v = eval_value(k.abs());
         // bonus for rooks on open files
         if kind == 4 && !pawn_file[f] {
             v += 12;
