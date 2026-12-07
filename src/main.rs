@@ -307,7 +307,7 @@ fn castle_mask(s: usize) -> u8 {
     }
 }
 
-fn put(q: &mut Pos, s: usize, v: i8) {
+fn put_b(q: &mut Pos, s: usize, v: i8) {
     let k = zkeys();
     let old = q.b[s];
     if old != 0 {
@@ -327,6 +327,12 @@ fn put(q: &mut Pos, s: usize, v: i8) {
     bb::tog(&mut q.bits, old, s);
     q.b[s] = v;
     bb::tog(&mut q.bits, v, s);
+}
+
+// put() plus the NNUE accumulator update (flag USE_NNUE); unmake_mv restores q.acc from its Undo instead.
+fn put(q: &mut Pos, s: usize, v: i8) {
+    let old = q.b[s];
+    put_b(q, s, v);
     if USE_NNUE {
         let net = nnue_net();
         for p in 0..2 {
@@ -410,11 +416,12 @@ struct Undo {
     ep: i8,
     white: bool,
     hm: u8,
+    acc: nnue::Acc,
 }
 
 // Makes m in place (put() keeps bits, zp and st in step); unmake_mv restores q exactly.
 fn make_mut(q: &mut Pos, m: Mv) -> Undo {
-    let mut u = Undo { sq: [(0, 0); 5], n: 0, castle: q.castle, ep: q.ep, white: q.white, hm: q.hm };
+    let mut u = Undo { sq: [(0, 0); 5], n: 0, castle: q.castle, ep: q.ep, white: q.white, hm: q.hm, acc: if USE_NNUE { q.acc } else { [[0; nnue::H]; 2] } };
     let old_ep = q.ep;
     let from = m.from as usize;
     let to = m.to as usize;
@@ -455,8 +462,9 @@ fn make_mut(q: &mut Pos, m: Mv) -> Undo {
 fn unmake_mv(q: &mut Pos, u: &Undo) {
     for i in (0..u.n as usize).rev() {
         let (s, v) = u.sq[i];
-        put(q, s as usize, v);
+        put_b(q, s as usize, v);
     }
+    if USE_NNUE { q.acc = u.acc; }
     q.castle = u.castle;
     q.ep = u.ep;
     q.white = u.white;
