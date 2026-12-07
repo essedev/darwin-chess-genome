@@ -715,7 +715,21 @@ fn pawn_terms(wp: u64, bp: u64) -> (i32, i32, u8, u64) {
     (pst_mg, pst_eg, files, passers)
 }
 
+// Road N: when true, the search evaluates with the NNUE net (src/nnue_w.bin) instead of the hand eval.
+// Non-incremental for now (refresh per call): this is the knowledge test (fixed-node farm), not speed.
+const USE_NNUE: bool = false;
+
 fn eval(p: &Pos) -> i32 {
+    if USE_NNUE {
+        static NET: std::sync::OnceLock<nnue::Net> = std::sync::OnceLock::new();
+        let net = NET.get_or_init(|| nnue::from_bytes(include_bytes!("nnue_w.bin")));
+        let acc = nnue::refresh(net, &p.b);
+        return nnue::output(net, &acc, p.white);
+    }
+    eval_hand(p)
+}
+
+fn eval_hand(p: &Pos) -> i32 {
     // Static terms come from p.st (kept by put()); the pawn terms come from the pawn hash;
     // rooks on files without own pawns and the bishop pair are read directly.
     // All sums are integers, so the visiting order does not change the result.
