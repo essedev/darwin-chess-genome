@@ -330,12 +330,22 @@ fn put(q: &mut Pos, s: usize, v: i8) {
 // Static eval terms of one piece on square s: [material (incl. square bonuses), pst mg, pst eg, phase].
 // Only terms that depend on the piece and its square alone; rook file and passed pawns are read in eval().
 fn stat(v: i8, s: usize) -> [i32; 4] {
-    static T: std::sync::OnceLock<Vec<[i32; 4]>> = std::sync::OnceLock::new();
-    let t = T.get_or_init(|| (0..13 * 64).map(|i| stat_calc((i / 64) as i8 - 6, i % 64)).collect());
-    t[(v + 6) as usize * 64 + s]
+    STAT[(v + 6) as usize * 64 + s]
 }
 
-fn stat_calc(v: i8, s: usize) -> [i32; 4] {
+// Table of stat_calc for every piece value and square (built at compile time).
+static STAT: [[i32; 4]; 13 * 64] = build_stat();
+const fn build_stat() -> [[i32; 4]; 13 * 64] {
+    let mut t = [[0i32; 4]; 13 * 64];
+    let mut i = 0;
+    while i < 13 * 64 {
+        t[i] = stat_calc((i / 64) as i8 - 6, i % 64);
+        i += 1;
+    }
+    t
+}
+
+const fn stat_calc(v: i8, s: usize) -> [i32; 4] {
     if v == 0 {
         return [0; 4];
     }
@@ -577,7 +587,7 @@ fn parse_move(p: &Pos, s: &str) -> Option<Mv> {
         .find(|m| m.from as usize == from && m.to as usize == to && m.promo == promo)
 }
 
-fn value(kind: i8) -> i32 {
+const fn value(kind: i8) -> i32 {
     match kind {
         1 => 100,
         2 => 320,
@@ -589,7 +599,7 @@ fn value(kind: i8) -> i32 {
 }
 
 // Eval-only material (cand_mat s264): pieces at 0.8x of the search values (fit on depth-7 labels).
-fn eval_value(kind: i8) -> i32 {
+const fn eval_value(kind: i8) -> i32 {
     match kind {
         2 => 256,
         3 => 264,
@@ -1099,21 +1109,27 @@ impl Default for Mv {
 }
 
 fn zkeys() -> &'static [[u64; 64]; 13] {
-    static K: std::sync::OnceLock<[[u64; 64]; 13]> = std::sync::OnceLock::new();
-    K.get_or_init(|| {
-        let mut s: u64 = 0x1234_5678_9abc_def0;
-        let mut t = [[0u64; 64]; 13];
-        for row in t.iter_mut() {
-            for v in row.iter_mut() {
-                s = s.wrapping_add(0x9E37_79B9_7F4A_7C15);
-                let mut z = s;
-                z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-                z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-                *v = z ^ (z >> 31);
-            }
+    &ZK
+}
+
+static ZK: [[u64; 64]; 13] = build_zk();
+const fn build_zk() -> [[u64; 64]; 13] {
+    let mut s: u64 = 0x1234_5678_9abc_def0;
+    let mut t = [[0u64; 64]; 13];
+    let mut r = 0;
+    while r < 13 {
+        let mut c = 0;
+        while c < 64 {
+            s = s.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = s;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            t[r][c] = z ^ (z >> 31);
+            c += 1;
         }
-        t
-    })
+        r += 1;
+    }
+    t
 }
 
 fn hash(p: &Pos) -> u64 {
