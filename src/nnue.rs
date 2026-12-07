@@ -10,7 +10,7 @@ pub const NFEAT: usize = 768;
 pub struct Net {
     pub w1: Vec<[i16; H]>, // 2*NFEAT rows: white perspective 0..768, black perspective 768..1536
     pub b1: [i16; H],
-    pub w2: [i32; 2 * H],
+    pub w2: [i16; 2 * H], // |w2| <= 15 in the shipped net (checked in from_bytes): i16 products sum exactly in i32
     pub b2: i32,
     pub nb: usize, // king buckets per perspective: 1 (v1, king-independent) or 8 (v2)
 }
@@ -67,8 +67,8 @@ pub fn from_bytes(d: &[u8]) -> Net {
     }
     let mut b1 = [0i16; H];
     for v in b1.iter_mut() { *v = i16_at(&mut o); }
-    let mut w2 = [0i32; 2 * H];
-    for v in w2.iter_mut() { *v = i32::from_le_bytes([d[o], d[o + 1], d[o + 2], d[o + 3]]); o += 4; }
+    let mut w2 = [0i16; 2 * H];
+    for v in w2.iter_mut() { let x = i32::from_le_bytes([d[o], d[o + 1], d[o + 2], d[o + 3]]); assert!(x >= i16::MIN as i32 && x <= i16::MAX as i32); *v = x as i16; o += 4; }
     let b2 = i32::from_le_bytes([d[o], d[o + 1], d[o + 2], d[o + 3]]);
     Net { w1, b1, w2, b2, nb }
 }
@@ -122,12 +122,15 @@ pub fn apply_delta(net: &Net, acc: &mut Acc, old: &[(u8, i8)], b: &[i8; 64]) {
 // Output from the side to move's point of view (white = perspective 0).
 pub fn output(net: &Net, acc: &Acc, white: bool) -> i32 {
     let (me, them) = if white { (0, 1) } else { (1, 0) };
-    let mut s: i32 = net.b2;
+    let (am, at) = (&acc[me], &acc[them]);
+    let (wm, wt) = (&net.w2[..H], &net.w2[H..]);
+    let mut sm: i32 = 0;
+    let mut st: i32 = 0;
     for i in 0..H {
-        s += acc[me][i].clamp(0, 127) as i32 * net.w2[i];
-        s += acc[them][i].clamp(0, 127) as i32 * net.w2[H + i];
+        sm += am[i].clamp(0, 127) as i32 * wm[i] as i32;
+        st += at[i].clamp(0, 127) as i32 * wt[i] as i32;
     }
-    s / 64
+    (net.b2 + sm + st) / 64
 }
 
 #[cfg(test)]
@@ -155,9 +158,9 @@ mod tests {
         for v in b1.iter_mut() {
             *v = r() as i16;
         }
-        let mut w2 = [0i32; 2 * H];
+        let mut w2 = [0i16; 2 * H];
         for v in w2.iter_mut() {
-            *v = r();
+            *v = r() as i16;
         }
         Net { w1, b1, w2, b2: 5, nb: 1 }
     }
@@ -241,7 +244,7 @@ mod tests {
         let mut d = Vec::new();
         for row in &net.w1 { for v in row { d.extend_from_slice(&v.to_le_bytes()); } }
         for v in &net.b1 { d.extend_from_slice(&v.to_le_bytes()); }
-        for v in &net.w2 { d.extend_from_slice(&v.to_le_bytes()); }
+        for v in &net.w2 { d.extend_from_slice(&(*v as i32).to_le_bytes()); }
         d.extend_from_slice(&net.b2.to_le_bytes());
         assert_eq!(d.len(), (2 * NFEAT * H + H) * 2 + 2 * H * 4 + 4);
         let back = from_bytes(&d);
