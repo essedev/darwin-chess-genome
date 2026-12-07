@@ -1,0 +1,166 @@
+// NNUE scaffold (road N3): king-independent 768-feature net, two perspectives, incremental
+// accumulators. Not wired into eval yet: the hand eval stays the only evaluator. The accumulator
+// is updated from the squares changed by a move (Undo.sq), never refreshed inside search.
+#![allow(dead_code)]
+use crate::Pos;
+
+pub const H: usize = 128;
+pub const NFEAT: usize = 768;
+
+pub struct Net {
+    pub w1: Vec<[i32; H]>, // NFEAT rows
+    pub b1: [i32; H],
+    pub w2: [i32; 2 * H],
+    pub b2: i32,
+}
+
+pub type Acc = [[i32; H]; 2]; // [0] white perspective, [1] black perspective
+
+// Feature of piece v (signed: +kind white, -kind black, kind 1..6) on square s, seen from perspective p
+// (0 white, 1 black). Own pieces use block 0..5, enemy pieces 6..11; black's view mirrors the board.
+#[inline]
+pub fn feat(v: i8, s: usize, p: usize) -> usize {
+    let own = (v > 0) == (p == 0);
+    let kind = (v.unsigned_abs() - 1) as usize;
+    let sq = if p == 0 { s } else { s ^ 56 };
+    ((if own { 0 } else { 6 }) + kind) * 64 + sq
+}
+
+pub fn refresh(net: &Net, b: &[i8; 64]) -> Acc {
+    let mut acc = [net.b1; 2];
+    for p in 0..2 {
+        for s in 0..64 {
+            if b[s] != 0 {
+                upd(net, &mut acc[p], feat(b[s], s, p), 1);
+            }
+        }
+    }
+    acc
+}
+
+#[inline]
+fn upd(net: &Net, a: &mut [i32; H], f: usize, sign: i32) {
+    let w = &net.w1[f];
+    for i in 0..H {
+        a[i] += sign * w[i];
+    }
+}
+
+// Applies the change of a move: every square saved in u (old content) against the current board.
+pub fn apply_delta(net: &Net, acc: &mut Acc, old: &[(u8, i8)], b: &[i8; 64]) {
+    for &(s, ov) in old {
+        let s = s as usize;
+        let nv = b[s];
+        for p in 0..2 {
+            if ov != 0 {
+                upd(net, &mut acc[p], feat(ov, s, p), -1);
+            }
+            if nv != 0 {
+                upd(net, &mut acc[p], feat(nv, s, p), 1);
+            }
+        }
+    }
+}
+
+// Output from the side to move's point of view (white = perspective 0).
+pub fn output(net: &Net, acc: &Acc, white: bool) -> i32 {
+    let (me, them) = if white { (0, 1) } else { (1, 0) };
+    let mut s: i64 = net.b2 as i64;
+    for i in 0..H {
+        s += (acc[me][i].clamp(0, 127) as i64) * net.w2[i] as i64;
+        s += (acc[them][i].clamp(0, 127) as i64) * net.w2[H + i] as i64;
+    }
+    (s / 64) as i32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{legal_moves, make_mut, unmake_mv, parse_fen, START_FEN};
+
+    fn rand_net(seed: u64) -> Net {
+        let mut x = seed | 1;
+        let mut r = move || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x % 201) as i32 - 100
+        };
+        let mut w1 = Vec::with_capacity(NFEAT);
+        for _ in 0..NFEAT {
+            let mut row = [0i32; H];
+            for v in row.iter_mut() {
+                *v = r();
+            }
+            w1.push(row);
+        }
+        let mut b1 = [0i32; H];
+        for v in b1.iter_mut() {
+            *v = r();
+        }
+        let mut w2 = [0i32; 2 * H];
+        for v in w2.iter_mut() {
+            *v = r();
+        }
+        Net { w1, b1, w2, b2: 5 }
+    }
+
+    // 1000+ random plies: incremental accumulators equal a full refresh after every move and
+    // after every unmake (both perspectives, all squares).
+    #[test]
+    fn incremental_equals_refresh() {
+        let net = rand_net(12345);
+        let mut seed: u64 = 987654321;
+        let mut rnd = move |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        let start = parse_fen(START_FEN).unwrap();
+        let mut plies = 0;
+        while plies < 3000 {
+            let mut p = start;
+            let mut acc = refresh(&net, &p.b);
+            for _ in 0..200 {
+                let mv = legal_moves(&p);
+                if mv.is_empty() {
+                    break;
+                }
+                let (m, _) = mv[rnd(mv.len())];
+                let before = p.b;
+                let before_acc = acc;
+                let u = make_mut(&mut p, m);
+                apply_delta(&net, &mut acc, &u.sq[..u.n as usize], &p.b);
+                assert_eq!(acc, refresh(&net, &p.b));
+                let mut q = p;
+                unmake_mv(&mut q, &u);
+                assert_eq!(q.b, before);
+                assert_eq!(acc_back(&net, &acc, &u, &p.b), refresh(&net, &before));
+                assert_eq!(before_acc, refresh(&net, &before));
+                plies += 1;
+                assert_eq!(output(&net, &acc, p.white), output(&net, &refresh(&net, &p.b), p.white));
+            }
+        }
+    }
+
+    // Undo the accumulator change: apply the inverse delta to a copy.
+    fn acc_back(net: &Net, acc: &Acc, u: &crate::Undo, after: &[i8; 64]) -> Acc {
+        let mut a = *acc;
+        // move board from `after` back to `before` squares: sub what is there now, add the old value
+        for i in 0..u.n as usize {
+            let s = u.sq[i].0 as usize;
+            let nv = after[s];
+            let ov = u.sq[i].1;
+            for p in 0..2 {
+                if nv != 0 {
+                    upd(net, &mut a[p], feat(nv, s, p), -1);
+                }
+                if ov != 0 {
+                    upd(net, &mut a[p], feat(ov, s, p), 1);
+                }
+            }
+        }
+        a
+    }
+}

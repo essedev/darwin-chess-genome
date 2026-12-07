@@ -1,6 +1,7 @@
 use std::io::{self, BufRead, Write};
 use std::time::{Duration, Instant};
 mod bb;
+mod nnue;
 
 const MAXD: u32 = 20;
 
