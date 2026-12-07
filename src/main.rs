@@ -763,8 +763,44 @@ fn att_term(p: &Pos) -> i32 {
     3 * d(0) - 4 * d(1) - 21 * d(2) + 21 * d(3)
 }
 
+// K road (s345): pawn shield = own pawns on the 3 files around the king, ranks 2-3 ahead of it (stm-relative).
+// SHIELD_W = 0 until fitted on the job-31 residual; the term is then exactly zero (node-identical).
+const SHIELD_W: i32 = 0;
+
+fn shield_term(p: &Pos) -> i32 {
+    if SHIELD_W == 0 {
+        return 0;
+    }
+    let side = |pawns: u64, king: u64, white: bool| -> i32 {
+        if king == 0 {
+            return 0;
+        }
+        let s = king.trailing_zeros() as i32;
+        let (kr, kf) = (s / 8, s % 8);
+        let mut n = 0;
+        for df in -1..=1 {
+            let f = kf + df;
+            if !(0..=7).contains(&f) {
+                continue;
+            }
+            for dr in 1..=2 {
+                let r = if white { kr + dr } else { kr - dr };
+                if !(0..=7).contains(&r) {
+                    continue;
+                }
+                n += ((pawns >> (r * 8 + f)) & 1) as i32;
+            }
+        }
+        n
+    };
+    let w = side(p.bits.white[1], p.bits.white[6], true);
+    let b = side(p.bits.black[1], p.bits.black[6], false);
+    let d = w - b;
+    SHIELD_W * if p.white { d } else { -d }
+}
+
 fn eval(p: &Pos) -> i32 {
-    let a = if ATT_W { att_term(p) } else { 0 };
+    let a = (if ATT_W { att_term(p) } else { 0 }) + shield_term(p);
     if USE_NNUE {
         let n = nnue::output(nnue_net(), &p.acc, p.white);
         return (if NNUE_RESID { eval_hand(p) + n } else { n }) + a;
