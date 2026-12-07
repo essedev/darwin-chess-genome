@@ -58,7 +58,7 @@ pub fn refresh(net: &Net, b: &[i8; 64]) -> Acc {
 }
 
 #[inline]
-fn upd(net: &Net, a: &mut [i16; H], f: usize, sign: i16) {
+pub fn upd(net: &Net, a: &mut [i16; H], f: usize, sign: i16) {
     let w = &net.w1[f];
     for i in 0..H {
         a[i] = a[i].wrapping_add(sign.wrapping_mul(w[i]));
@@ -159,6 +159,39 @@ mod tests {
                 assert_eq!(before_acc, refresh(&net, &before));
                 plies += 1;
                 assert_eq!(output(&net, &acc, p.white), output(&net, &refresh(&net, &p.b), p.white));
+            }
+        }
+    }
+
+    // Pos.acc (kept by put()) equals a full refresh after every make, unmake and FEN load.
+    // Checked only when USE_NNUE is on (the accumulators are not maintained otherwise).
+    #[test]
+    fn pos_acc_equals_refresh() {
+        if !crate::USE_NNUE { return; }
+        let net = crate::nnue_net();
+        let mut seed: u64 = 55555;
+        let mut rnd = move |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        let start = parse_fen(START_FEN).unwrap();
+        let mut plies = 0;
+        while plies < 3000 {
+            let mut p = start;
+            for _ in 0..200 {
+                let mv = legal_moves(&p);
+                if mv.is_empty() { break; }
+                let (m, _) = mv[rnd(mv.len())];
+                let before = p;
+                let u = make_mut(&mut p, m);
+                assert_eq!(p.acc, refresh(net, &p.b));
+                let mut q = p;
+                unmake_mv(&mut q, &u);
+                assert_eq!(q.acc, before.acc);
+                assert_eq!(q.acc, refresh(net, &q.b));
+                plies += 1;
             }
         }
     }

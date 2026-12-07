@@ -96,6 +96,7 @@ struct Pos {
     zp: u64,        // piece-square Zobrist part, kept in step with b by put()
     st: [i32; 4],   // static eval sums (material+square terms, pst mg, pst eg, phase), kept by put()
     hm: u8,         // halfmove clock: plies since the last pawn move or capture (fifty-move rule)
+    acc: nnue::Acc, // NNUE accumulators, kept by put() when USE_NNUE (zero otherwise)
 }
 
 fn on(f: i32, r: i32) -> Option<usize> {
@@ -326,6 +327,13 @@ fn put(q: &mut Pos, s: usize, v: i8) {
     bb::tog(&mut q.bits, old, s);
     q.b[s] = v;
     bb::tog(&mut q.bits, v, s);
+    if USE_NNUE {
+        let net = nnue_net();
+        for p in 0..2 {
+            if old != 0 { nnue::upd(net, &mut q.acc[p], nnue::feat(old, s, p), -1); }
+            if v != 0 { nnue::upd(net, &mut q.acc[p], nnue::feat(v, s, p), 1); }
+        }
+    }
 }
 
 // Static eval terms of one piece on square s: [material (incl. square bonuses), pst mg, pst eg, phase].
@@ -567,7 +575,8 @@ fn parse_fen(fen: &str) -> Option<Pos> {
     let zp = zp_of(&b);
     let st = st_of(&b);
     let hm = f.get(4).and_then(|t| t.parse::<u8>().ok()).unwrap_or(0);
-    Some(Pos { bits: bb::Bits::from_board(&b), b, white, castle, ep, zp, st, hm })
+    let acc = if USE_NNUE { nnue::refresh(nnue_net(), &b) } else { [[0i16; nnue::H]; 2] };
+    Some(Pos { bits: bb::Bits::from_board(&b), b, white, castle, ep, zp, st, hm, acc })
 }
 
 fn parse_move(p: &Pos, s: &str) -> Option<Mv> {
@@ -719,12 +728,14 @@ fn pawn_terms(wp: u64, bp: u64) -> (i32, i32, u8, u64) {
 // Non-incremental for now (refresh per call): this is the knowledge test (fixed-node farm), not speed.
 const USE_NNUE: bool = false;
 
+fn nnue_net() -> &'static nnue::Net {
+    static NET: std::sync::OnceLock<nnue::Net> = std::sync::OnceLock::new();
+    NET.get_or_init(|| nnue::from_bytes(include_bytes!("nnue_w.bin")))
+}
+
 fn eval(p: &Pos) -> i32 {
     if USE_NNUE {
-        static NET: std::sync::OnceLock<nnue::Net> = std::sync::OnceLock::new();
-        let net = NET.get_or_init(|| nnue::from_bytes(include_bytes!("nnue_w.bin")));
-        let acc = nnue::refresh(net, &p.b);
-        return nnue::output(net, &acc, p.white);
+        return nnue::output(nnue_net(), &p.acc, p.white);
     }
     eval_hand(p)
 }
