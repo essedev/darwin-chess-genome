@@ -734,7 +734,7 @@ fn pawn_terms(wp: u64, bp: u64) -> (i32, i32, u8, u64) {
 
 // Road N: when true, the search evaluates with the NNUE net (src/nnue_w.bin) instead of the hand eval.
 // Non-incremental for now (refresh per call): this is the knowledge test (fixed-node farm), not speed.
-const USE_NNUE: bool = false;
+const USE_NNUE: bool = true;
 
 fn nnue_net() -> &'static nnue::Net {
     static NET: std::sync::OnceLock<nnue::Net> = std::sync::OnceLock::new();
