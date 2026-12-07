@@ -8,7 +8,7 @@ pub const H: usize = 128;
 pub const NFEAT: usize = 768;
 
 pub struct Net {
-    pub w1: Vec<[i16; H]>, // NFEAT rows
+    pub w1: Vec<[i16; H]>, // 2*NFEAT rows: white perspective 0..768, black perspective 768..1536
     pub b1: [i16; H],
     pub w2: [i32; 2 * H],
     pub b2: i32,
@@ -23,7 +23,26 @@ pub fn feat(v: i8, s: usize, p: usize) -> usize {
     let own = (v > 0) == (p == 0);
     let kind = (v.unsigned_abs() - 1) as usize;
     let sq = if p == 0 { s } else { s ^ 56 };
-    ((if own { 0 } else { 6 }) + kind) * 64 + sq
+    p * NFEAT + ((if own { 0 } else { 6 }) + kind) * 64 + sq
+}
+
+// Weight file (little endian), written by /memory/export_net.py: w1 [2*NFEAT][H] i16 (scale 127),
+// b1 [H] i16, w2 [2*H] i32 (scale 6400/127), b2 i32 (scale 6400). Output in centipawns.
+pub fn from_bytes(d: &[u8]) -> Net {
+    let mut o = 0usize;
+    let mut i16_at = |o: &mut usize| { let v = i16::from_le_bytes([d[*o], d[*o + 1]]); *o += 2; v };
+    let mut w1 = Vec::with_capacity(2 * NFEAT);
+    for _ in 0..2 * NFEAT {
+        let mut row = [0i16; H];
+        for v in row.iter_mut() { *v = i16_at(&mut o); }
+        w1.push(row);
+    }
+    let mut b1 = [0i16; H];
+    for v in b1.iter_mut() { *v = i16_at(&mut o); }
+    let mut w2 = [0i32; 2 * H];
+    for v in w2.iter_mut() { *v = i32::from_le_bytes([d[o], d[o + 1], d[o + 2], d[o + 3]]); o += 4; }
+    let b2 = i32::from_le_bytes([d[o], d[o + 1], d[o + 2], d[o + 3]]);
+    Net { w1, b1, w2, b2 }
 }
 
 pub fn refresh(net: &Net, b: &[i8; 64]) -> Acc {
@@ -86,8 +105,8 @@ mod tests {
             x ^= x << 17;
             (x % 201) as i32 - 100
         };
-        let mut w1 = Vec::with_capacity(NFEAT);
-        for _ in 0..NFEAT {
+        let mut w1 = Vec::with_capacity(2 * NFEAT);
+        for _ in 0..2 * NFEAT {
             let mut row = [0i16; H];
             for v in row.iter_mut() {
                 *v = r() as i16;
@@ -142,6 +161,23 @@ mod tests {
                 assert_eq!(output(&net, &acc, p.white), output(&net, &refresh(&net, &p.b), p.white));
             }
         }
+    }
+
+    // from_bytes reads the export layout (w1 rows, b1, w2, b2) exactly.
+    #[test]
+    fn from_bytes_layout() {
+        let net = rand_net(99);
+        let mut d = Vec::new();
+        for row in &net.w1 { for v in row { d.extend_from_slice(&v.to_le_bytes()); } }
+        for v in &net.b1 { d.extend_from_slice(&v.to_le_bytes()); }
+        for v in &net.w2 { d.extend_from_slice(&v.to_le_bytes()); }
+        d.extend_from_slice(&net.b2.to_le_bytes());
+        assert_eq!(d.len(), (2 * NFEAT * H + H) * 2 + 2 * H * 4 + 4);
+        let back = from_bytes(&d);
+        assert_eq!(back.w1, net.w1);
+        assert_eq!(back.b1, net.b1);
+        assert_eq!(back.w2, net.w2);
+        assert_eq!(back.b2, net.b2);
     }
 
     // Undo the accumulator change: apply the inverse delta to a copy.
