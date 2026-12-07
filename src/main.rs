@@ -1368,6 +1368,13 @@ fn qsearch_in(p: &Pos, mut alpha: i32, beta: i32, qd: u32, ctx: &mut Ctx, v: &mu
     // captures are made and unmade in place on one copy of p (no Pos copy per capture)
     let mut w = *p;
     for &m in v.iter() {
+        // delta pruning: a capture that cannot reach alpha even with a 200 cp margin is skipped (not promotions)
+        if m.promo == 0 {
+            let gain = value(p.b[m.to as usize].abs().max(1));
+            if stand + gain + 200 <= alpha {
+                continue;
+            }
+        }
         let u = make_mut(&mut w, m);
         if !legal_fast(&w, m, ks, p.white) {
             unmake_mv(&mut w, &u);
