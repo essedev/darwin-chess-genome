@@ -1623,6 +1623,11 @@ fn search_node_in(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx:
             unmake_mv(&mut w, &u);
             continue;
         }
+        // quiet moves that hang a piece (static exchange loses >= 200) are skipped at shallow depth
+        if quiet && !chk && i > 0 && depth <= 3 && best > -MATE_BOUND && !in_chk && see(p, *m) <= -200 {
+            unmake_mv(&mut w, &u);
+            continue;
+        }
         let s = if i >= 3 && lmr_ok && quiet && !chk {
             // logarithmic reduction: grows with depth and move number, at least one ply
             let red = ((depth as f64).ln() * ((i + 1) as f64).ln() / 2.0) as u32;
