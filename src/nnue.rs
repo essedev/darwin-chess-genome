@@ -12,6 +12,7 @@ pub struct Net {
     pub b1: [i16; H],
     pub w2: [i32; 2 * H],
     pub b2: i32,
+    pub nb: usize, // king buckets per perspective: 1 (v1, king-independent) or 8 (v2)
 }
 
 pub type Acc = [[i16; H]; 2]; // [0] white perspective, [1] black perspective
@@ -19,20 +20,47 @@ pub type Acc = [[i16; H]; 2]; // [0] white perspective, [1] black perspective
 // Feature of piece v (signed: +kind white, -kind black, kind 1..6) on square s, seen from perspective p
 // (0 white, 1 black). Own pieces use block 0..5, enemy pieces 6..11; black's view mirrors the board.
 #[inline]
-pub fn feat(v: i8, s: usize, p: usize) -> usize {
+// kc = king code of perspective p (kcode): row base * 2 + horizontal mirror bit (mirror = xor 7 on squares).
+#[inline]
+pub fn feat(v: i8, s: usize, p: usize, kc: u32) -> usize {
     let own = (v > 0) == (p == 0);
     let kind = (v.unsigned_abs() - 1) as usize;
-    let sq = if p == 0 { s } else { s ^ 56 };
-    p * NFEAT + ((if own { 0 } else { 6 }) + kind) * 64 + sq
+    let m = (kc & 1) as usize * 7;
+    let sq = (if p == 0 { s } else { s ^ 56 }) ^ m;
+    (kc >> 1) as usize + ((if own { 0 } else { 6 }) + kind) * 64 + sq
+}
+
+// King code of perspective p with its king on k (v2, nb = 8): king file mirrored onto a-d, bucket =
+// (file 0..3) * 2 + (rank >= 4). nb = 1 gives the v1 layout (row base p * NFEAT, no mirror).
+#[inline]
+pub fn kcode(nb: usize, k: usize, p: usize) -> u32 {
+    if nb == 1 { return (p * NFEAT * 2) as u32; }
+    let ks = if p == 0 { k } else { k ^ 56 };
+    let m = if (ks & 7) >= 4 { 7 } else { 0 };
+    let bucket = (((ks & 7) ^ m) * 2 + ((ks >> 3) >= 4) as usize) as usize;
+    let base = (p * nb + bucket) * NFEAT;
+    (base * 2 + (m > 0) as usize) as u32
+}
+
+pub fn king_sq(b: &[i8; 64], white: bool) -> usize {
+    let k: i8 = if white { 6 } else { -6 };
+    (0..64).find(|&s| b[s] == k).unwrap_or(4)
+}
+
+#[inline]
+pub fn kcode_of(net: &Net, b: &[i8; 64], p: usize) -> u32 {
+    kcode(net.nb, king_sq(b, p == 0), p)
 }
 
 // Weight file (little endian), written by /memory/export_net.py: w1 [2*NFEAT][H] i16 (scale 127),
 // b1 [H] i16, w2 [2*H] i32 (scale 6400/127), b2 i32 (scale 6400). Output in centipawns.
 pub fn from_bytes(d: &[u8]) -> Net {
     let mut o = 0usize;
+    let rows = (d.len() - (10 * H + 4)) / (2 * H);
+    let nb = rows / (2 * NFEAT);
     let mut i16_at = |o: &mut usize| { let v = i16::from_le_bytes([d[*o], d[*o + 1]]); *o += 2; v };
     let mut w1 = Vec::with_capacity(2 * NFEAT);
-    for _ in 0..2 * NFEAT {
+    for _ in 0..rows {
         let mut row = [0i16; H];
         for v in row.iter_mut() { *v = i16_at(&mut o); }
         w1.push(row);
@@ -42,19 +70,22 @@ pub fn from_bytes(d: &[u8]) -> Net {
     let mut w2 = [0i32; 2 * H];
     for v in w2.iter_mut() { *v = i32::from_le_bytes([d[o], d[o + 1], d[o + 2], d[o + 3]]); o += 4; }
     let b2 = i32::from_le_bytes([d[o], d[o + 1], d[o + 2], d[o + 3]]);
-    Net { w1, b1, w2, b2 }
+    Net { w1, b1, w2, b2, nb }
+}
+
+pub fn refresh_one(net: &Net, b: &[i8; 64], p: usize) -> [i16; H] {
+    let mut a = net.b1;
+    let kc = kcode_of(net, b, p);
+    for s in 0..64 {
+        if b[s] != 0 {
+            upd(net, &mut a, feat(b[s], s, p, kc), 1);
+        }
+    }
+    a
 }
 
 pub fn refresh(net: &Net, b: &[i8; 64]) -> Acc {
-    let mut acc = [net.b1; 2];
-    for p in 0..2 {
-        for s in 0..64 {
-            if b[s] != 0 {
-                upd(net, &mut acc[p], feat(b[s], s, p), 1);
-            }
-        }
-    }
-    acc
+    [refresh_one(net, b, 0), refresh_one(net, b, 1)]
 }
 
 #[inline]
@@ -66,16 +97,23 @@ pub fn upd(net: &Net, a: &mut [i16; H], f: usize, sign: i16) {
 }
 
 // Applies the change of a move: every square saved in u (old content) against the current board.
+// A king move changes that perspective's bucket: its accumulator is then refreshed in full.
 pub fn apply_delta(net: &Net, acc: &mut Acc, old: &[(u8, i8)], b: &[i8; 64]) {
-    for &(s, ov) in old {
-        let s = s as usize;
-        let nv = b[s];
-        for p in 0..2 {
+    for p in 0..2 {
+        let kig: i8 = if p == 0 { 6 } else { -6 };
+        if net.nb > 1 && old.iter().any(|&(_, ov)| ov == kig) {
+            acc[p] = refresh_one(net, b, p);
+            continue;
+        }
+        let kc = kcode_of(net, b, p);
+        for &(s, ov) in old {
+            let s = s as usize;
+            let nv = b[s];
             if ov != 0 {
-                upd(net, &mut acc[p], feat(ov, s, p), -1);
+                upd(net, &mut acc[p], feat(ov, s, p, kc), -1);
             }
             if nv != 0 {
-                upd(net, &mut acc[p], feat(nv, s, p), 1);
+                upd(net, &mut acc[p], feat(nv, s, p, kc), 1);
             }
         }
     }
@@ -121,7 +159,7 @@ mod tests {
         for v in w2.iter_mut() {
             *v = r();
         }
-        Net { w1, b1, w2, b2: 5 }
+        Net { w1, b1, w2, b2: 5, nb: 1 }
     }
 
     // 1000+ random plies: incremental accumulators equal a full refresh after every move and
@@ -155,7 +193,7 @@ mod tests {
                 let mut q = p;
                 unmake_mv(&mut q, &u);
                 assert_eq!(q.b, before);
-                assert_eq!(acc_back(&net, &acc, &u, &p.b), refresh(&net, &before));
+                if net.nb == 1 { assert_eq!(acc_back(&net, &acc, &u, &p.b), refresh(&net, &before)); }
                 assert_eq!(before_acc, refresh(&net, &before));
                 plies += 1;
                 assert_eq!(output(&net, &acc, p.white), output(&net, &refresh(&net, &p.b), p.white));
@@ -222,11 +260,12 @@ mod tests {
             let nv = after[s];
             let ov = u.sq[i].1;
             for p in 0..2 {
+                let kc = kcode_of(net, after, p);
                 if nv != 0 {
-                    upd(net, &mut a[p], feat(nv, s, p), -1);
+                    upd(net, &mut a[p], feat(nv, s, p, kc), -1);
                 }
                 if ov != 0 {
-                    upd(net, &mut a[p], feat(ov, s, p), 1);
+                    upd(net, &mut a[p], feat(ov, s, p, kc), 1);
                 }
             }
         }

@@ -97,6 +97,7 @@ struct Pos {
     st: [i32; 4],   // static eval sums (material+square terms, pst mg, pst eg, phase), kept by put()
     hm: u8,         // halfmove clock: plies since the last pawn move or capture (fifty-move rule)
     acc: nnue::Acc, // NNUE accumulators, kept by put() when USE_NNUE (zero otherwise)
+    kb: [u32; 2],   // NNUE king codes per perspective (nnue::kcode), kept by make_mut()
 }
 
 fn on(f: i32, r: i32) -> Option<usize> {
@@ -336,8 +337,8 @@ fn put(q: &mut Pos, s: usize, v: i8) {
     if USE_NNUE {
         let net = nnue_net();
         for p in 0..2 {
-            if old != 0 { nnue::upd(net, &mut q.acc[p], nnue::feat(old, s, p), -1); }
-            if v != 0 { nnue::upd(net, &mut q.acc[p], nnue::feat(v, s, p), 1); }
+            if old != 0 { nnue::upd(net, &mut q.acc[p], nnue::feat(old, s, p, q.kb[p]), -1); }
+            if v != 0 { nnue::upd(net, &mut q.acc[p], nnue::feat(v, s, p, q.kb[p]), 1); }
         }
     }
 }
@@ -417,11 +418,12 @@ struct Undo {
     white: bool,
     hm: u8,
     acc: nnue::Acc,
+    kb: [u32; 2],
 }
 
 // Makes m in place (put() keeps bits, zp and st in step); unmake_mv restores q exactly.
 fn make_mut(q: &mut Pos, m: Mv) -> Undo {
-    let mut u = Undo { sq: [(0, 0); 5], n: 0, castle: q.castle, ep: q.ep, white: q.white, hm: q.hm, acc: if USE_NNUE { q.acc } else { [[0; nnue::H]; 2] } };
+    let mut u = Undo { sq: [(0, 0); 5], n: 0, castle: q.castle, ep: q.ep, white: q.white, hm: q.hm, acc: if USE_NNUE { q.acc } else { [[0; nnue::H]; 2] }, kb: q.kb };
     let old_ep = q.ep;
     let from = m.from as usize;
     let to = m.to as usize;
@@ -456,6 +458,12 @@ fn make_mut(q: &mut Pos, m: Mv) -> Undo {
     q.castle &= !(castle_mask(from) | castle_mask(to));
     q.hm = if kind == 1 || cap != 0 { 0 } else { q.hm.saturating_add(1) };
     q.white = !u.white;
+    if USE_NNUE && kind == 6 && nnue_net().nb > 1 {
+        // the king moved: its perspective's bucket changed, so its accumulator is rebuilt from the board
+        let p = if side > 0 { 0 } else { 1 };
+        q.kb[p] = nnue::kcode(nnue_net().nb, to, p);
+        q.acc[p] = nnue::refresh_one(nnue_net(), &q.b, p);
+    }
     u
 }
 
@@ -464,7 +472,7 @@ fn unmake_mv(q: &mut Pos, u: &Undo) {
         let (s, v) = u.sq[i];
         put_b(q, s as usize, v);
     }
-    if USE_NNUE { q.acc = u.acc; }
+    if USE_NNUE { q.acc = u.acc; q.kb = u.kb; }
     q.castle = u.castle;
     q.ep = u.ep;
     q.white = u.white;
@@ -584,7 +592,8 @@ fn parse_fen(fen: &str) -> Option<Pos> {
     let st = st_of(&b);
     let hm = f.get(4).and_then(|t| t.parse::<u8>().ok()).unwrap_or(0);
     let acc = if USE_NNUE { nnue::refresh(nnue_net(), &b) } else { [[0i16; nnue::H]; 2] };
-    Some(Pos { bits: bb::Bits::from_board(&b), b, white, castle, ep, zp, st, hm, acc })
+    let kb = if USE_NNUE { [nnue::kcode_of(nnue_net(), &b, 0), nnue::kcode_of(nnue_net(), &b, 1)] } else { [0; 2] };
+    Some(Pos { bits: bb::Bits::from_board(&b), b, white, castle, ep, zp, st, hm, acc, kb })
 }
 
 fn parse_move(p: &Pos, s: &str) -> Option<Mv> {
