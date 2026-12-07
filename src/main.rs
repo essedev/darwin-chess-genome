@@ -1527,6 +1527,154 @@ fn parse_go(toks: &[&str], white: bool) -> (Option<Duration>, u32) {
     (None, depth_cmd.unwrap_or(4))
 }
 
+// Hidden "features <fen>" command (eval tuning): white-relative eval and linear terms of eval().
+// eval_white = sum_i W0[i] * f[i] (up to integer rounding), W0 = the weights in the code (see FEAT_W0).
+const NFE: usize = 25;
+const FEAT_W0: [f64; NFE] = [100.0, 320.0, 330.0, 500.0, 900.0, 10.0, 10.0, 6.0, 2.0, 12.0, 15.0, 30.0, 40.0, 30.0, 50.0, 80.0, 30.0, 50.0, 1.0, 1.0, 1.0, 1.0, 1.0, -8.0, -6.0];
+
+fn feat_vec(p: &Pos) -> [f64; NFE] {
+    let mut f = [0f64; NFE];
+    let mut ph = 0i32;
+    let mut has_pawn_file = [false; 8];
+    let mut max_b = [-1i32; 8];
+    let mut min_w = [8i32; 8];
+    let (mut wk, mut bk) = (0usize, 0usize);
+    for s in 0..64 {
+        let k = p.b[s];
+        ph += PHASE_W[k.unsigned_abs() as usize];
+        if k == 1 {
+            has_pawn_file[s % 8] = true;
+            min_w[s % 8] = min_w[s % 8].min((s / 8) as i32);
+        } else if k == -1 {
+            has_pawn_file[s % 8] = true;
+            max_b[s % 8] = max_b[s % 8].max((s / 8) as i32);
+        } else if k == 6 {
+            wk = s;
+        } else if k == -6 {
+            bk = s;
+        }
+    }
+    let ph = ph.min(24) as f64;
+    let wmg = ph / 24.0;
+    let weg = (24.0 - ph) / 24.0;
+    let cheb = |a: usize, c: usize| {
+        let dr = (a / 8) as i32 - (c / 8) as i32;
+        let df = (a % 8) as i32 - (c % 8) as i32;
+        dr.abs().max(df.abs())
+    };
+    let mut passers: Vec<usize> = Vec::new();
+    for s in 0..64 {
+        let k = p.b[s];
+        if k == 0 {
+            continue;
+        }
+        let kind = k.unsigned_abs() as usize;
+        let white = k > 0;
+        let sg: f64 = if white { 1.0 } else { -1.0 };
+        let (r, fi) = (s / 8, s % 8);
+        let idx = if white { (7 - r) * 8 + fi } else { r * 8 + fi };
+        if kind <= 5 {
+            f[kind - 1] += sg;
+        }
+        f[18] += sg * PST_MG[kind - 1][idx] as f64 * wmg;
+        let eg = if kind == 6 { KING_EG[idx] } else { PST_MG[kind - 1][idx] };
+        f[19] += sg * eg as f64 * weg;
+        if (kind == 2 || kind == 3) && matches!(s, 27 | 28 | 35 | 36) {
+            if kind == 3 { f[5] += sg } else { f[6] += sg }
+        }
+        if kind == 2 && matches!(s, 18 | 21 | 42 | 45) {
+            f[7] += sg;
+        }
+        if kind == 1 {
+            let ri = r as i32;
+            let steps = if white { ri - 1 } else { 6 - ri };
+            f[8] += sg * steps as f64;
+            let lo = (fi as i32 - 1).max(0) as usize;
+            let hi = (fi + 1).min(7);
+            let passed = if white {
+                (lo..=hi).all(|ff| max_b[ff] <= ri)
+            } else {
+                (lo..=hi).all(|ff| min_w[ff] >= ri)
+            };
+            if passed {
+                let st = steps.clamp(0, 6) as usize;
+                let bon = [0, 5, 10, 20, 35, 60, 100][st] as f64;
+                f[20] += sg * bon * wmg;
+                f[21] += sg * bon * 1.5 * weg;
+                passers.push(s);
+            } else {
+                let mut support = false;
+                let mut att = false;
+                for ff in [fi as i32 - 1, fi as i32 + 1] {
+                    if !(0..=7).contains(&ff) {
+                        continue;
+                    }
+                    let ff = ff as usize;
+                    if white {
+                        support |= min_w[ff] <= ri;
+                        att |= ri + 2 <= 7 && p.b[((ri + 2) * 8) as usize + ff] == -1;
+                    } else {
+                        support |= max_b[ff] >= ri;
+                        att |= ri - 2 >= 0 && p.b[((ri - 2) * 8) as usize + ff] == 1;
+                    }
+                }
+                if !support && att {
+                    f[23] += sg * wmg;
+                    f[24] += sg * weg;
+                }
+            }
+        }
+        if kind == 4 && !has_pawn_file[fi] {
+            f[9] += sg;
+        }
+        if kind == 4 && ((r == 6 && white) || (r == 1 && !white)) {
+            f[10] += sg;
+        }
+    }
+    for &s in &passers {
+        let (r, fi) = (s / 8, s % 8);
+        if p.b[s] > 0 {
+            let steps = (r as i32 - 1).clamp(0, 6);
+            f[22] += (cheb(bk, 56 + fi) - cheb(wk, s)).clamp(-3, 3) as f64 * steps as f64 * weg;
+        } else {
+            let steps = (6 - r as i32).clamp(0, 6);
+            f[22] -= (cheb(wk, fi) - cheb(bk, s)).clamp(-3, 3) as f64 * steps as f64 * weg;
+        }
+    }
+    let bt = &p.bits;
+    if bt.white[3].count_ones() >= 2 {
+        f[11] += wmg;
+        f[12] += weg;
+    }
+    if bt.black[3].count_ones() >= 2 {
+        f[11] -= wmg;
+        f[12] -= weg;
+    }
+    let t = bb::tables();
+    for side in [true, false] {
+        let sg: f64 = if side { 1.0 } else { -1.0 };
+        let (own, opp) = if side { (&bt.white, &bt.black) } else { (&bt.black, &bt.white) };
+        let pa = if side {
+            ((opp[1] & !FILE_A) >> 9) | ((opp[1] & !FILE_H) >> 7)
+        } else {
+            ((opp[1] & !FILE_H) << 9) | ((opp[1] & !FILE_A) << 7)
+        };
+        let mut na = 0u64;
+        let mut k = opp[2];
+        while k != 0 {
+            let s = k.trailing_zeros() as usize;
+            k &= k - 1;
+            na |= t.knight[s];
+        }
+        f[13] -= sg * ((own[2] | own[3]) & pa).count_ones() as f64;
+        f[14] -= sg * (own[4] & pa).count_ones() as f64;
+        f[15] -= sg * (own[5] & pa).count_ones() as f64;
+        f[16] -= sg * (own[4] & na).count_ones() as f64;
+        f[17] -= sg * (own[5] & na).count_ones() as f64;
+    }
+    f
+}
+
 fn main() {
     let mut pos = parse_fen(START_FEN).unwrap();
     let mut game_keys: Vec<u64> = vec![hash(&pos)];
@@ -1588,6 +1736,18 @@ fn main() {
                 pos = p;
                 game_keys = keys;
                 game_lo = lo;
+            }
+            "features" => {
+                let fen = toks[1..].join(" ");
+                if let Some(p) = parse_fen(&fen) {
+                    let f = feat_vec(&p);
+                    let e = if p.white { eval(&p) } else { -eval(&p) };
+                    write!(out, "{}", e).ok();
+                    for x in f.iter() {
+                        write!(out, " {}", x).ok();
+                    }
+                    writeln!(out).ok();
+                }
             }
             "perft" => {
                 let depth: u32 = toks.get(1).and_then(|d| d.parse().ok()).unwrap_or(1);
