@@ -1290,6 +1290,8 @@ fn see(p: &Pos, m: Mv) -> i32 {
 // when in check all legal evasions are searched. The capture depth is capped at QMAX plies.
 const QMAX: u32 = 6;
 
+const ASP_W: i32 = 25;
+
 fn qsearch(p: &Pos, alpha: i32, beta: i32, qd: u32, ctx: &mut Ctx) -> i32 {
     let mut v = ctx.pool.pop().unwrap_or_else(|| Vec::with_capacity(64));
     let r = qsearch_in(p, alpha, beta, qd, ctx, &mut v);
@@ -1970,6 +1972,7 @@ fn main() {
                 let mut cur_limit = limit;
                 let mut stable = 0u32;
                 let mut prev_mv: Option<Mv> = None;
+                let mut prev_score: i32 = 0;
                 // iterative deepening: root move i searched with noise 0..4 as before
                 for depth in 1..=maxd {
                     // depths 1-3 always complete (fixed depth-3 behaviour); the clock applies from depth 4
@@ -1984,26 +1987,46 @@ fn main() {
                             order[..=i].rotate_right(1);
                         }
                     }
+                    // aspiration window (depth 5+): +-ASP_W around the last score; fail high/low re-searches with the full window
                     let mut iter_best: Option<(i32, Mv)> = None;
-                    let mut alpha_n = -1_000_000;
-                    for (m, q) in &order {
-                        let noise = (rng.next() % 5) as i32;
-                        // a move whose raw score is <= alpha_n - 4 cannot beat the best noisy score
-                        let raw_alpha = if iter_best.is_some() { alpha_n - 4 } else { -1_000_000 };
-                        let r = -search(q, depth - 1, -1_000_000, -raw_alpha, &mut ctx);
+                    let (mut wa, mut wb) = if depth >= 5 && prev_score.abs() < MATE_BOUND { (prev_score - ASP_W, prev_score + ASP_W) } else { (-1_000_000, 1_000_000) };
+                    loop {
+                        iter_best = None;
+                        let mut alpha_n = -1_000_000;
+                        let mut failhigh = false;
+                        for (m, q) in &order {
+                            let noise = (rng.next() % 5) as i32;
+                            // a move whose raw score is <= alpha_n - 4 cannot beat the best noisy score
+                            let raw_alpha = if iter_best.is_some() { (alpha_n - 4).max(wa) } else { wa };
+                            let r = -search(q, depth - 1, -wb, -raw_alpha, &mut ctx);
+                            if ctx.aborted {
+                                break;
+                            }
+                            if r >= wb && wb < 1_000_000 {
+                                failhigh = true;
+                                break;
+                            }
+                            let score = if r.abs() >= MATE_BOUND { r } else { r + noise };
+                            if iter_best.map_or(true, |(bs, _)| score > bs) {
+                                iter_best = Some((score, *m));
+                                alpha_n = score;
+                            }
+                        }
                         if ctx.aborted {
                             break;
                         }
-                        let score = if r.abs() >= MATE_BOUND { r } else { r + noise };
-                        if iter_best.map_or(true, |(bs, _)| score > bs) {
-                            iter_best = Some((score, *m));
-                            alpha_n = score;
+                        if failhigh || (wa > -1_000_000 && iter_best.map_or(true, |(s, _)| s <= wa)) {
+                            wa = -1_000_000;
+                            wb = 1_000_000;
+                            continue;
                         }
+                        break;
                     }
                     if ctx.aborted {
                         break;
                     }
-                    if let Some((_, m)) = iter_best {
+                    if let Some((s, m)) = iter_best {
+                        prev_score = s;
                         if depth >= 4 {
                             if prev_mv == Some(m) {
                                 stable += 1;
