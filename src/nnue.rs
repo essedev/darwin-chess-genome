@@ -163,4 +163,46 @@ mod tests {
         }
         a
     }
+
+    // Timing (ignored by default): cost of make + delta update + output per move, versus make alone.
+    #[test]
+    #[ignore]
+    fn bench_acc() {
+        let net = rand_net(777);
+        let mut seed: u64 = 4242;
+        let mut rnd = move |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        let start = parse_fen(START_FEN).unwrap();
+        let mut moves = 0u64;
+        let (mut t_make, mut t_acc, mut t_out) = (0f64, 0f64, 0f64);
+        let mut sink = 0i64;
+        let mut buf: Vec<crate::Mv> = Vec::with_capacity(256);
+        while moves < 2_000_000 {
+            let mut p = start;
+            let mut acc = refresh(&net, &p.b);
+            for _ in 0..150 {
+                buf.clear();
+                crate::gen_moves(&p, &mut buf, false);
+                if buf.is_empty() { break; }
+                let m = buf[rnd(buf.len())];
+                let t0 = std::time::Instant::now();
+                let u = make_mut(&mut p, m);
+                let t1 = std::time::Instant::now();
+                apply_delta(&net, &mut acc, &u.sq[..u.n as usize], &p.b);
+                let t2 = std::time::Instant::now();
+                sink += output(&net, &acc, p.white) as i64;
+                let t3 = std::time::Instant::now();
+                t_make += (t1 - t0).as_secs_f64();
+                t_acc += (t2 - t1).as_secs_f64();
+                t_out += (t3 - t2).as_secs_f64();
+                moves += 1;
+            }
+        }
+        eprintln!("moves {} make {:.1} ns acc {:.1} ns out {:.1} ns (sink {})", moves,
+            t_make * 1e9 / moves as f64, t_acc * 1e9 / moves as f64, t_out * 1e9 / moves as f64, sink);
+    }
 }
