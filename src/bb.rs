@@ -277,3 +277,51 @@ mod hq_tests {
         }
     }
 }
+
+/// Attack-based features (research, offline NNUE inputs): [mob_w, mob_b, kzatt_w, kzatt_b, hang_w, hang_b, thr_w, thr_b].
+/// mob = squares attacked by side not occupied by own pieces; kzatt = enemy attacks on own king zone;
+/// hang = own non-king pieces attacked by enemy and undefended; thr = enemy non-king pieces attacked and undefended.
+pub fn attack_feats(b: &Bits) -> [f64; 8] {
+    let t = tables();
+    let rt = rays();
+    let occ = b.occ();
+    let mut att = [0u64; 2];
+    let mut own = [0u64; 2];
+    let mut ksq = [0usize; 2];
+    for side in 0..2 {
+        let p = if side == 0 { &b.white } else { &b.black };
+        let mut a = 0u64;
+        let mut o = 0u64;
+        for k in 1..7 { o |= p[k]; }
+        own[side] = o;
+        let mut x = p[1];
+        while x != 0 {
+            let s = x.trailing_zeros() as usize; x &= x - 1;
+            a |= if side == 0 { t.pawn[0][s] } else { t.pawn[1][s] };
+        }
+        let mut x = p[2];
+        while x != 0 { let s = x.trailing_zeros() as usize; x &= x - 1; a |= t.knight[s]; }
+        let mut x = p[3] | p[5];
+        while x != 0 { let s = x.trailing_zeros() as usize; x &= x - 1; a |= diag_hq(rt, occ, s); }
+        let mut x = p[4] | p[5];
+        while x != 0 { let s = x.trailing_zeros() as usize; x &= x - 1; a |= orth_hq(rt, occ, s); }
+        let mut x = p[6];
+        if x != 0 { ksq[side] = x.trailing_zeros() as usize; }
+        while x != 0 { let s = x.trailing_zeros() as usize; x &= x - 1; a |= t.king[s]; }
+        att[side] = a;
+    }
+    let nonking = |side: usize| -> u64 {
+        let p = if side == 0 { &b.white } else { &b.black };
+        p[1] | p[2] | p[3] | p[4] | p[5]
+    };
+    let mut f = [0f64; 8];
+    for c in 0..2 {
+        let e = 1 - c;
+        let kz = t.king[ksq[c]] | (1u64 << ksq[c]);
+        f[c] = (att[c] & !own[c]).count_ones() as f64;
+        f[2 + c] = (att[e] & kz).count_ones() as f64;
+        f[4 + c] = (nonking(c) & att[e] & !att[c]).count_ones() as f64;
+        f[6 + c] = (nonking(e) & att[c] & !att[e]).count_ones() as f64;
+    }
+    f
+}

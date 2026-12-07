@@ -744,12 +744,23 @@ fn nnue_net() -> &'static nnue::Net {
 // NNUE_RESID: the net corrects the hand eval (target = search score - hand eval; train_nnue.py with HANDF).
 const NNUE_RESID: bool = true;
 
+const ATT_W: bool = true;
+
+/// Linear attack terms (fit on the residual of the champion eval, s308): stm-relative ours minus theirs.
+fn att_term(p: &Pos) -> i32 {
+    let f = bb::attack_feats(&p.bits);
+    let (o, t) = if p.white { ([f[0], f[2], f[4], f[6]], [f[1], f[3], f[5], f[7]]) } else { ([f[1], f[3], f[5], f[7]], [f[0], f[2], f[4], f[6]]) };
+    let d = |k: usize| (o[k] - t[k]) as i32;
+    3 * d(0) - 4 * d(1) - 21 * d(2) + 21 * d(3)
+}
+
 fn eval(p: &Pos) -> i32 {
+    let a = if ATT_W { att_term(p) } else { 0 };
     if USE_NNUE {
         let n = nnue::output(nnue_net(), &p.acc, p.white);
-        return if NNUE_RESID { eval_hand(p) + n } else { n };
+        return (if NNUE_RESID { eval_hand(p) + n } else { n }) + a;
     }
-    eval_hand(p)
+    eval_hand(p) + a
 }
 
 fn eval_hand(p: &Pos) -> i32 {
@@ -1816,6 +1827,14 @@ fn main() {
                 pos = p;
                 game_keys = keys;
                 game_lo = lo;
+            }
+            "attfeat" => {
+                let fen = toks[1..].join(" ");
+                if let Some(p) = parse_fen(&fen) {
+                    let f = bb::attack_feats(&p.bits);
+                    let v: Vec<String> = f.iter().map(|x| format!("{}", x)).collect();
+                    writeln!(out, "{}", v.join(" ")).ok();
+                }
             }
             "features" => {
                 let fen = toks[1..].join(" ");
