@@ -741,9 +741,13 @@ fn nnue_net() -> &'static nnue::Net {
     NET.get_or_init(|| nnue::from_bytes(include_bytes!("nnue_w.bin")))
 }
 
+// NNUE_RESID: the net corrects the hand eval (target = search score - hand eval; train_nnue.py with HANDF).
+const NNUE_RESID: bool = true;
+
 fn eval(p: &Pos) -> i32 {
     if USE_NNUE {
-        return nnue::output(nnue_net(), &p.acc, p.white);
+        let n = nnue::output(nnue_net(), &p.acc, p.white);
+        return if NNUE_RESID { eval_hand(p) + n } else { n };
     }
     eval_hand(p)
 }
