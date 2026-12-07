@@ -8,13 +8,13 @@ pub const H: usize = 128;
 pub const NFEAT: usize = 768;
 
 pub struct Net {
-    pub w1: Vec<[i32; H]>, // NFEAT rows
-    pub b1: [i32; H],
+    pub w1: Vec<[i16; H]>, // NFEAT rows
+    pub b1: [i16; H],
     pub w2: [i32; 2 * H],
     pub b2: i32,
 }
 
-pub type Acc = [[i32; H]; 2]; // [0] white perspective, [1] black perspective
+pub type Acc = [[i16; H]; 2]; // [0] white perspective, [1] black perspective
 
 // Feature of piece v (signed: +kind white, -kind black, kind 1..6) on square s, seen from perspective p
 // (0 white, 1 black). Own pieces use block 0..5, enemy pieces 6..11; black's view mirrors the board.
@@ -39,10 +39,10 @@ pub fn refresh(net: &Net, b: &[i8; 64]) -> Acc {
 }
 
 #[inline]
-fn upd(net: &Net, a: &mut [i32; H], f: usize, sign: i32) {
+fn upd(net: &Net, a: &mut [i16; H], f: usize, sign: i16) {
     let w = &net.w1[f];
     for i in 0..H {
-        a[i] += sign * w[i];
+        a[i] = a[i].wrapping_add(sign.wrapping_mul(w[i]));
     }
 }
 
@@ -65,12 +65,12 @@ pub fn apply_delta(net: &Net, acc: &mut Acc, old: &[(u8, i8)], b: &[i8; 64]) {
 // Output from the side to move's point of view (white = perspective 0).
 pub fn output(net: &Net, acc: &Acc, white: bool) -> i32 {
     let (me, them) = if white { (0, 1) } else { (1, 0) };
-    let mut s: i64 = net.b2 as i64;
+    let mut s: i32 = net.b2;
     for i in 0..H {
-        s += (acc[me][i].clamp(0, 127) as i64) * net.w2[i] as i64;
-        s += (acc[them][i].clamp(0, 127) as i64) * net.w2[H + i] as i64;
+        s += acc[me][i].clamp(0, 127) as i32 * net.w2[i];
+        s += acc[them][i].clamp(0, 127) as i32 * net.w2[H + i];
     }
-    (s / 64) as i32
+    s / 64
 }
 
 #[cfg(test)]
@@ -88,15 +88,15 @@ mod tests {
         };
         let mut w1 = Vec::with_capacity(NFEAT);
         for _ in 0..NFEAT {
-            let mut row = [0i32; H];
+            let mut row = [0i16; H];
             for v in row.iter_mut() {
-                *v = r();
+                *v = r() as i16;
             }
             w1.push(row);
         }
-        let mut b1 = [0i32; H];
+        let mut b1 = [0i16; H];
         for v in b1.iter_mut() {
-            *v = r();
+            *v = r() as i16;
         }
         let mut w2 = [0i32; 2 * H];
         for v in w2.iter_mut() {
