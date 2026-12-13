@@ -1562,6 +1562,13 @@ fn search_node_in(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx:
             }
         }
     }
+    // reverse futility pruning: at shallow depth a static eval well above beta is returned without search
+    let se = if depth <= 3 && !in_chk && beta.abs() < MATE_BOUND { Some(eval(p)) } else { None };
+    if let Some(v) = se {
+        if v - 100 * depth as i32 >= beta && excl.is_none() {
+            return v;
+        }
+    }
     // null-move pruning: if the side to move still fails high after passing (reduction 2),
     // the node is cut; skipped in check and without non-pawn pieces (zugzwang risk)
     if depth >= 3 && beta < 500_000 && !in_chk && excl.is_none() {
@@ -1586,7 +1593,7 @@ fn search_node_in(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx:
     let lmr_ok = depth >= 3 && !in_chk;
     // futility pruning: a quiet non-checking move at shallow depth cannot raise alpha when the
     // static eval plus a depth margin stays below it (skipped once a move has been searched)
-    let fut_eval = if depth <= 3 && !in_chk && alpha.abs() < MATE_BOUND { eval(p) } else { 0 };
+    let fut_eval = match se { Some(v) if alpha.abs() < MATE_BOUND => v, _ => 0 };
     let mut tried: [(u8, u8); 64] = [(0, 0); 64];
     let mut ntried = 0usize;
     let mut li = 0usize;
