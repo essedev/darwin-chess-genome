@@ -1497,6 +1497,8 @@ fn search_node_in(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx:
     let ks_own = king_of(p, p.white);
     let ek = king_of(p, !p.white);
     let in_chk = ks_own.map_or(false, |k| p.bits.attacked(k, !p.white));
+    // internal iterative reduction: a node without a TT move is searched one ply shallower
+    let depth = if tt_mv.is_none() && depth >= 4 && !in_chk && excl.is_none() { depth - 1 } else { depth };
     // pseudo-legal moves: legality is tested (and the child made) only when the loop reaches a move
     moves.clear();
     gen_moves(p, moves, false);
