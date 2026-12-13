@@ -1638,6 +1638,8 @@ fn search_node_in(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx:
         let s = if i >= 3 && lmr_ok && quiet && !chk {
             // logarithmic reduction: grows with depth and move number, at least one ply
             let red = ((depth as f64).ln() * ((i + 1) as f64).ln() / 2.0) as u32;
+            let hsc = ctx.hist[side_off + m.from as usize * 64 + m.to as usize];
+            let red = if hsc >= 2048 { red.saturating_sub(1) } else if hsc <= -2048 { red + 1 } else { red };
             let red = red.max(1).min(depth - 2);
             let r = -search(q, depth - 1 - red, -alpha - 1, -alpha, ctx);
             if r > alpha && !ctx.aborted {
