@@ -1565,7 +1565,7 @@ fn search_node_in(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx:
         }
     }
     // reverse futility pruning: at shallow depth a static eval well above beta is returned without search
-    let se = if depth <= 3 && !in_chk && beta.abs() < MATE_BOUND { Some(eval(p)) } else { None };
+    let se = if depth <= 4 && !in_chk && beta.abs() < MATE_BOUND { Some(eval(p)) } else { None };
     if let Some(v) = se {
         if v - 100 * depth as i32 >= beta && excl.is_none() {
             return v;
