@@ -799,7 +799,22 @@ fn shield_term(p: &Pos) -> i32 {
     SHIELD_W * if p.white { d } else { -d }
 }
 
+// Opposite-coloured bishops with no other pieces: drawish, halve the score.
+fn ob_draw(bt: &bb::Bits) -> bool {
+    let heavy = bt.white[2] | bt.black[2] | bt.white[4] | bt.black[4] | bt.white[5] | bt.black[5];
+    if heavy != 0 || bt.white[3].count_ones() != 1 || bt.black[3].count_ones() != 1 {
+        return false;
+    }
+    let col = |s: u32| ((s / 8) + (s % 8)) % 2;
+    col(bt.white[3].trailing_zeros()) != col(bt.black[3].trailing_zeros())
+}
+
 fn eval(p: &Pos) -> i32 {
+    let v = eval_raw(p);
+    if ob_draw(&p.bits) { v / 2 } else { v }
+}
+
+fn eval_raw(p: &Pos) -> i32 {
     let a = (if ATT_W { att_term(p) } else { 0 }) + shield_term(p);
     if USE_NNUE {
         let n = nnue::output(nnue_net(), &p.acc, p.white);
