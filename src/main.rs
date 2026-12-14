@@ -877,9 +877,35 @@ fn eval_hand(p: &Pos) -> i32 {
         pst_eg -= 40;
     }
     mat += threat_term(bt);
+    mat += lonely_term(bt);
     let ph = phase.min(24);
     mat += (pst_mg * ph + pst_eg * (24 - ph)) / 24;
     if p.white { mat } else { -mat }
+}
+
+// lone king (no pieces or pawns besides the king) against a side with material: the lone king is pushed
+// to the edge and the winning king comes close (white-positive; half weight when the winner has only pawns)
+fn lonely_term(bt: &bb::Bits) -> i32 {
+    let wn: u32 = (1..6).map(|k| bt.white[k].count_ones()).sum();
+    let bn: u32 = (1..6).map(|k| bt.black[k].count_ones()).sum();
+    let (lone, win, sign) = if bn == 0 && wn > 0 {
+        (bt.black[6], bt.white[6], 1)
+    } else if wn == 0 && bn > 0 {
+        (bt.white[6], bt.black[6], -1)
+    } else {
+        return 0;
+    };
+    let ls = lone.trailing_zeros() as i32;
+    let ws = win.trailing_zeros() as i32;
+    let (lr, lf, wr, wf) = (ls / 8, ls % 8, ws / 8, ws % 8);
+    let edge = lr.min(7 - lr).min(lf).min(7 - lf);
+    let kd = (lr - wr).abs().max((lf - wf).abs());
+    let mut b = 10 * (3 - edge) + 4 * (7 - kd);
+    let winner_pieces = if sign > 0 { bt.white[2] | bt.white[3] | bt.white[4] | bt.white[5] } else { bt.black[2] | bt.black[3] | bt.black[4] | bt.black[5] };
+    if winner_pieces == 0 {
+        b /= 2;
+    }
+    sign * b
 }
 
 const FILE_A: u64 = 0x0101_0101_0101_0101;
@@ -1055,6 +1081,7 @@ fn eval_ref(p: &Pos) -> i32 {
         pst_eg -= 40;
     }
     mat += threat_ref(p);
+    mat += lonely_term(&p.bits);
     let ph = phase.min(24);
     mat += (pst_mg * ph + pst_eg * (24 - ph)) / 24;
     if p.white { mat } else { -mat }
