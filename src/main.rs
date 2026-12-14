@@ -858,12 +858,20 @@ fn eval_hand(p: &Pos) -> i32 {
             let s = pp.trailing_zeros() as usize;
             pp &= pp - 1;
             let (r, f) = ((s / 8) as i32, s % 8);
+            // rook behind the passer on its file: own rook +12, enemy rook behind it -12 (endgame)
+            let fm = FILE_A << f;
             if (bt.white[1] >> s) & 1 == 1 {
                 let steps = (r - 1).clamp(0, 6);
                 pst_eg += (cheb(bk, 56 + f) - cheb(wk, s)).clamp(-3, 3) * steps;
+                let behind = (1u64 << s) - 1;
+                if bt.white[4] & fm & behind != 0 { pst_eg += 12; }
+                if bt.black[4] & fm & behind != 0 { pst_eg -= 12; }
             } else {
                 let steps = (6 - r).clamp(0, 6);
                 pst_eg -= (cheb(wk, f) - cheb(bk, s)).clamp(-3, 3) * steps;
+                let behind = (!0u64 << s) << 1;
+                if bt.black[4] & fm & behind != 0 { pst_eg -= 12; }
+                if bt.white[4] & fm & behind != 0 { pst_eg += 12; }
             }
         }
     }
