@@ -745,6 +745,13 @@ fn pawn_terms(wp: u64, bp: u64) -> (i32, i32, u8, u64) {
 // Non-incremental for now (refresh per call): this is the knowledge test (fixed-node farm), not speed.
 const USE_NNUE: bool = true;
 
+// Road N4: 2-hidden-layer head (src/nnue_h2.bin) on the accumulators of nnue_w.bin.
+const L2_HEAD: bool = true;
+fn nnue_head() -> &'static nnue::Head {
+    static HEAD: std::sync::OnceLock<nnue::Head> = std::sync::OnceLock::new();
+    HEAD.get_or_init(|| nnue::head_from_bytes(include_bytes!("nnue_h2.bin")))
+}
+
 fn nnue_net() -> &'static nnue::Net {
     static NET: std::sync::OnceLock<nnue::Net> = std::sync::OnceLock::new();
     NET.get_or_init(|| nnue::from_bytes(include_bytes!("nnue_w.bin")))
@@ -802,7 +809,7 @@ fn shield_term(p: &Pos) -> i32 {
 fn eval(p: &Pos) -> i32 {
     let a = (if ATT_W { att_term(p) } else { 0 }) + shield_term(p);
     if USE_NNUE {
-        let n = nnue::output(nnue_net(), &p.acc, p.white);
+        let n = if L2_HEAD { nnue::output2(nnue_head(), &p.acc, p.white) } else { nnue::output(nnue_net(), &p.acc, p.white) };
         return (if NNUE_RESID { eval_hand(p) + n } else { n }) + a;
     }
     eval_hand(p) + a

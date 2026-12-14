@@ -133,6 +133,48 @@ pub fn output(net: &Net, acc: &Acc, white: bool) -> i32 {
     (net.b2 + sm + st) / 64
 }
 
+// Second hidden layer (road N4): x = [stm acc, nstm acc] clamped to 0..127 (x127 units) -> L2 units
+// (clamped to 0..127 after >> 6) -> cp. Weights from export_h2.py (nnue_h2.bin).
+pub const L2: usize = 32;
+pub struct Head {
+    pub w2: Vec<[i16; 2 * H]>, // [L2][256], = h2.weight * 64 (|w| <= 31 in the shipped net)
+    pub b2: [i32; L2],         // = h2.bias * 127 * 64
+    pub w3: [i32; L2],         // = out.weight * 6400 / 127
+    pub b3: i32,               // = out.bias * 6400
+}
+
+pub fn head_from_bytes(d: &[u8]) -> Head {
+    let mut o = 0usize;
+    let mut rd = || { let v = i32::from_le_bytes([d[o], d[o + 1], d[o + 2], d[o + 3]]); o += 4; v };
+    let mut w2 = vec![[0i16; 2 * H]; L2];
+    for row in w2.iter_mut() { for v in row.iter_mut() { let x = rd(); assert!(x >= i16::MIN as i32 && x <= i16::MAX as i32); *v = x as i16; } }
+    let mut b2 = [0i32; L2];
+    for v in b2.iter_mut() { *v = rd(); }
+    let mut w3 = [0i32; L2];
+    for v in w3.iter_mut() { *v = rd(); }
+    let b3 = rd();
+    assert_eq!(o, d.len());
+    Head { w2, b2, w3, b3 }
+}
+
+// Output in cp from the side to move's point of view, through the two hidden layers.
+pub fn output2(hd: &Head, acc: &Acc, white: bool) -> i32 {
+    let (me, them) = if white { (0, 1) } else { (1, 0) };
+    let mut x = [0i16; 2 * H];
+    for i in 0..H {
+        x[i] = acc[me][i].clamp(0, 127);
+        x[H + i] = acc[them][i].clamp(0, 127);
+    }
+    let mut out = hd.b3;
+    for j in 0..L2 {
+        let w = &hd.w2[j];
+        let mut z = hd.b2[j];
+        for i in 0..2 * H { z += w[i] as i32 * x[i] as i32; }
+        out += hd.w3[j] * (z >> 6).clamp(0, 127);
+    }
+    out / 64
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
