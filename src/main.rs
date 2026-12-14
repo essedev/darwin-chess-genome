@@ -1590,9 +1590,9 @@ fn search_node_in(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx:
         }
     }
     // razoring: a shallow null-window node whose static eval is far below alpha is settled by qsearch
-    if depth <= 2 && beta - alpha == 1 && !in_chk && beta.abs() < MATE_BOUND {
+    if depth <= 3 && beta - alpha == 1 && !in_chk && beta.abs() < MATE_BOUND {
         let sv = eval(p);
-        if sv + 350 * depth as i32 <= alpha {
+        if sv + 300 * depth as i32 <= alpha {
             let q = qsearch(p, alpha, beta, 0, ctx);
             if ctx.aborted {
                 return 0;
