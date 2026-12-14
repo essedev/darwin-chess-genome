@@ -1575,12 +1575,13 @@ fn search_node_in(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx:
     // the node is cut; skipped in check and without non-pawn pieces (zugzwang risk)
     if depth >= 3 && beta < 500_000 && !in_chk && excl.is_none() {
         let bt = if p.white { &p.bits.white } else { &p.bits.black };
-        if bt[2] | bt[3] | bt[4] | bt[5] != 0 {
+        let ev_nm = eval(p);
+        if bt[2] | bt[3] | bt[4] | bt[5] != 0 && ev_nm >= beta {
             let mut np = *p;
             np.white = !p.white;
             np.ep = -1;
-            let nr = if depth >= 6 { 4 } else { 3 };
-            let s = -search(&np, depth - nr, -beta, -beta + 1, ctx);
+            let nr = 3 + if depth >= 6 { 1 } else { 0 } + ((ev_nm - beta) / 200).min(2) as u32;
+            let s = -search(&np, depth.saturating_sub(nr), -beta, -beta + 1, ctx);
             if ctx.aborted {
                 return 0;
             }
