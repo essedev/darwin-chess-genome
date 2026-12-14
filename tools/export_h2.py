@@ -20,4 +20,8 @@ B3 = int(round(float(sd['out.bias'][0]) * 6400))
 assert np.abs(W2).max() < 2**20 and np.abs(W3).max() < 2**20
 with open(sys.argv[3], 'wb') as f:
     f.write(W2.tobytes()); f.write(B2.tobytes()); f.write(W3.tobytes()); f.write(struct.pack('<i', B3))
+    # linear skip on the clamped accumulators (stm first): cp = 100*lin.x  ->  int = lin*6400/127 * x_unit
+    WL = np.round(sd['lin.weight'][0] * 6400 / 127).astype('<i4') if 'lin.weight' in sd else np.zeros(2 * 128, '<i4')
+    assert len(WL) == 256 and np.abs(WL).max() < 2**20
+    f.write(WL.tobytes())
 print('wrote', sys.argv[2], sys.argv[3], 'L2', W2.shape[0], 'max|W2|', np.abs(W2).max(), 'max|W3|', np.abs(W3).max(), 'B3', B3)

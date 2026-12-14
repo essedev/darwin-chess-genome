@@ -141,6 +141,7 @@ pub struct Head {
     pub b2: [i32; L2],         // = h2.bias * 127 * 64
     pub w3: [i32; L2],         // = out.weight * 6400 / 127
     pub b3: i32,               // = out.bias * 6400
+    pub wl: [i32; 2 * H],      // linear skip on the clamped accumulators (= lin.weight * 6400 / 127)
 }
 
 pub fn head_from_bytes(d: &[u8]) -> Head {
@@ -153,8 +154,10 @@ pub fn head_from_bytes(d: &[u8]) -> Head {
     let mut w3 = [0i32; L2];
     for v in w3.iter_mut() { *v = rd(); }
     let b3 = rd();
+    let mut wl = [0i32; 2 * H];
+    for v in wl.iter_mut() { *v = rd(); }
     assert_eq!(o, d.len());
-    Head { w2, b2, w3, b3 }
+    Head { w2, b2, w3, b3, wl }
 }
 
 // Output in cp from the side to move's point of view, through the two hidden layers.
@@ -166,6 +169,7 @@ pub fn output2(hd: &Head, acc: &Acc, white: bool) -> i32 {
         x[H + i] = acc[them][i].clamp(0, 127);
     }
     let mut out = hd.b3;
+    for i in 0..2 * H { out += hd.wl[i] * x[i] as i32; }
     for j in 0..L2 {
         let w = &hd.w2[j];
         let mut z = hd.b2[j];

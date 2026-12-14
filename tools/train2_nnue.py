@@ -80,6 +80,9 @@ class Net(nn.Module):
         self.emb_b = nn.Embedding(PAD + 1, H, padding_idx=PAD)
         self.bias = nn.Parameter(torch.zeros(H))
         self.L2 = int(os.environ.get('L2', '0'))
+        self.LIN = int(os.environ.get('LIN', '0'))
+        if self.LIN:
+            self.lin = nn.Linear(2 * H, 1, bias=False)
         if self.L2:
             self.h2 = nn.Linear(2 * H, self.L2); self.out = nn.Linear(self.L2, 1)
         else:
@@ -93,8 +96,13 @@ class Net(nn.Module):
         black_first = torch.cat([ab, aw], 1)
         x = torch.where(stm.unsqueeze(1) > 0, white_first, black_first)
         if self.L2:
-            x = self.h2(x).clamp(0, 1)
-        return self.out(x).squeeze(1)
+            h = self.h2(x).clamp(0, 1)
+            y = self.out(h).squeeze(1)
+        else:
+            y = self.out(x).squeeze(1)
+        if self.LIN:
+            y = y + self.lin(x).squeeze(1)
+        return y
 
 
 def batch(idx):
