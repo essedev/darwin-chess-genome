@@ -3,7 +3,7 @@
 set -e
 cd /job/src
 OUT=/job/out; mkdir -p $OUT; D=/job/src/tools_job; mkdir -p $D/d8
-for f in 1 2 3 4; do cp /jobs/36/out/d$f.txt $D/d8/ 2>>$OUT/status.txt || { echo "missing d$f" >> $OUT/status.txt; exit 1; }; done
+for f in 1 2 3 4; do [ -f $D/d8/d$f.txt ] || { echo "missing d$f" >> $OUT/status.txt; exit 1; }; done
 echo data copied >> $OUT/status.txt
 sed -i 's/const USE_NNUE: bool = true/const USE_NNUE: bool = false/; s/const ATT_W: bool = true/const ATT_W: bool = false/' src/main.rs
 cargo build --release 2>&1 | tail -1
