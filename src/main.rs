@@ -2001,7 +2001,7 @@ fn main() {
                     let mut iter_best: Option<(i32, Mv)> = None;
                     let mut alpha_n = -1_000_000;
                     for (m, q) in &order {
-                        let noise = (rng.next() % 5) as i32;
+                        let noise = 0i32; let _ = rng.next();
                         // a move whose raw score is <= alpha_n - 4 cannot beat the best noisy score
                         let raw_alpha = if iter_best.is_some() { alpha_n - 4 } else { -1_000_000 };
                         let r = -search(q, depth - 1, -1_000_000, -raw_alpha, &mut ctx);
