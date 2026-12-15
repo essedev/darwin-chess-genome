@@ -2039,7 +2039,7 @@ fn main() {
                         }
                         prev_mv = Some(m);
                         best_mv = Some(m);
-                        if depth >= 6 && stable >= 4 {
+                        if depth >= 6 && stable >= 3 {
                             if let Some(b) = base_limit {
                                 if ctx.start.elapsed() >= b / 2 {
                                     break;
