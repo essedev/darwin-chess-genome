@@ -1140,6 +1140,8 @@ struct Ctx {
     // reusable move lists (no allocation per node)
     pool: Vec<Vec<Mv>>,
     kpool: Vec<Vec<i64>>,
+    // static eval per ply on the current path (i32::MIN when not evaluated), for the improving flag
+    sev: Vec<i32>,
 }
 
 const MATE: i32 = 100_000;
@@ -1565,9 +1567,14 @@ fn search_node_in(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx:
         }
     }
     // reverse futility pruning: at shallow depth a static eval well above beta is returned without search
-    let se = if depth <= 3 && !in_chk && beta.abs() < MATE_BOUND { Some(eval(p)) } else { None };
+    let raw = if !in_chk { Some(eval(p)) } else { None };
+    let pu = (ply.max(0) as usize).min(1023);
+    ctx.sev[pu] = raw.unwrap_or(i32::MIN);
+    // improving: the static eval is above the one two plies earlier (same side to move)
+    let imp = pu >= 2 && raw.is_some() && ctx.sev[pu - 2] != i32::MIN && raw.unwrap() > ctx.sev[pu - 2];
+    let se = if depth <= 3 && beta.abs() < MATE_BOUND { raw } else { None };
     if let Some(v) = se {
-        if v - 100 * depth as i32 >= beta && excl.is_none() {
+        if v - (100 * depth as i32 - 50 * imp as i32) >= beta && excl.is_none() {
             return v;
         }
     }
@@ -1975,7 +1982,7 @@ fn main() {
             }
             "go" => {
                 let (limit, maxd) = parse_go(&toks, pos.white);
-                let mut ctx = Ctx { start: Instant::now(), sbuf: Vec::with_capacity(256), tbuf: Vec::with_capacity(256), limit: None, nodes: 0, aborted: false, tt: std::mem::take(&mut tt_cache), hist: vec![0; 8192], killers: vec![[Mv::default(); 2]; 64], path: game_keys.clone(), lo: game_lo, base: game_keys.len(), excl: None, pool: Vec::new(), kpool: Vec::new() };
+                let mut ctx = Ctx { start: Instant::now(), sbuf: Vec::with_capacity(256), tbuf: Vec::with_capacity(256), limit: None, nodes: 0, aborted: false, tt: std::mem::take(&mut tt_cache), hist: vec![0; 8192], killers: vec![[Mv::default(); 2]; 64], path: game_keys.clone(), lo: game_lo, base: game_keys.len(), excl: None, pool: Vec::new(), kpool: Vec::new(), sev: vec![i32::MIN; 1024] };
                 let mut order = legal_moves(&pos);
                 order.sort_by_key(|(m, _)| std::cmp::Reverse(order_score(&pos, *m)));
                 let mut best_mv: Option<Mv> = order.first().map(|(m, _)| *m);
