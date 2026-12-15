@@ -1129,6 +1129,8 @@ struct Ctx {
     // history [side][from*64+to] (bounded gravity update) and killers per remaining depth
     hist: Vec<i32>,
     killers: Vec<[Mv; 2]>,
+    // correction history: static eval error per pawn-structure bucket (cp * 64)
+    corr: Vec<i32>,
     // hashes of the game so far (up to the root) and of the search path
     path: Vec<u64>,
     // first path index that can repeat the current position (after the last pawn move or capture)
@@ -1144,6 +1146,12 @@ struct Ctx {
 
 const MATE: i32 = 100_000;
 const MATE_BOUND: i32 = 90_000;
+
+// correction-history index: side to move and a hash of both pawn sets (14 bits)
+fn corr_index(p: &Pos) -> usize {
+    let h = (p.bits.white[1].wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ p.bits.black[1].wrapping_mul(0xC2B2_AE3D_27D4_EB4F)) >> 50;
+    (h as usize) * 2 + if p.white { 0 } else { 1 }
+}
 
 fn ply_of(ctx: &Ctx) -> i32 {
     ctx.path.len().saturating_sub(ctx.base) as i32
@@ -1565,7 +1573,10 @@ fn search_node_in(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx:
         }
     }
     // reverse futility pruning: at shallow depth a static eval well above beta is returned without search
-    let se = if depth <= 3 && !in_chk && beta.abs() < MATE_BOUND { Some(eval(p)) } else { None };
+    let cix = corr_index(p);
+    let raw_ev = if !in_chk && depth >= 2 && excl.is_none() { Some(eval(p)) } else { None };
+    let ce = raw_ev.map(|r| r + ctx.corr[cix] / 64);
+    let se = if depth <= 3 && !in_chk && beta.abs() < MATE_BOUND { ce } else { None };
     if let Some(v) = se {
         if v - 100 * depth as i32 >= beta && excl.is_none() {
             return v;
@@ -1689,6 +1700,13 @@ fn search_node_in(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx:
     } else {
         EXACT
     };
+    if let (Some(r), Some(c)) = (raw_ev, ce) {
+        if best.abs() < MATE_BOUND && !(flag == UPPER && best > c) && !(flag == LOWER && best < c) {
+            let target = ((best - r) * 64).clamp(-64 * 200, 64 * 200);
+            let old = ctx.corr[cix];
+            ctx.corr[cix] = old + (target - old) / 16;
+        }
+    }
     if excl.is_none() {
         let base = (key as usize) & ((1 << TT_BITS) - 1) & !1;
         let idx = if ctx.tt[base].flag != 0 && ctx.tt[base].key == key {
@@ -1975,7 +1993,7 @@ fn main() {
             }
             "go" => {
                 let (limit, maxd) = parse_go(&toks, pos.white);
-                let mut ctx = Ctx { start: Instant::now(), sbuf: Vec::with_capacity(256), tbuf: Vec::with_capacity(256), limit: None, nodes: 0, aborted: false, tt: std::mem::take(&mut tt_cache), hist: vec![0; 8192], killers: vec![[Mv::default(); 2]; 64], path: game_keys.clone(), lo: game_lo, base: game_keys.len(), excl: None, pool: Vec::new(), kpool: Vec::new() };
+                let mut ctx = Ctx { start: Instant::now(), sbuf: Vec::with_capacity(256), tbuf: Vec::with_capacity(256), limit: None, nodes: 0, aborted: false, tt: std::mem::take(&mut tt_cache), hist: vec![0; 8192], killers: vec![[Mv::default(); 2]; 64], corr: vec![0; 2 * 16384], path: game_keys.clone(), lo: game_lo, base: game_keys.len(), excl: None, pool: Vec::new(), kpool: Vec::new() };
                 let mut order = legal_moves(&pos);
                 order.sort_by_key(|(m, _)| std::cmp::Reverse(order_score(&pos, *m)));
                 let mut best_mv: Option<Mv> = order.first().map(|(m, _)| *m);
