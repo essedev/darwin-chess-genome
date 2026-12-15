@@ -1142,6 +1142,8 @@ struct Ctx {
     kpool: Vec<Vec<i64>>,
     // static eval per ply on the current path (i32::MIN when not evaluated), for the improving flag
     sev: Vec<i32>,
+    // destination square of the move just made when it was a capture (255 otherwise), read at node entry
+    lastto: u8,
 }
 
 const MATE: i32 = 100_000;
@@ -1458,6 +1460,7 @@ fn nth_move(sb: &mut [i64], moves: &[Mv], i: usize, sorted: &mut bool) -> Mv {
 
 fn search_node_in(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx: &mut Ctx, moves: &mut Vec<Mv>, sb: &mut Vec<i64>) -> i32 {
     let excl = ctx.excl.take();
+    let prev_to = ctx.lastto;
     ctx.nodes += 1;
     if ctx.nodes & 1023 == 0 {
         if let Some(l) = ctx.limit {
@@ -1555,6 +1558,7 @@ fn search_node_in(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx:
                 if tsc.abs() < MATE_BOUND {
                     let sbeta = tsc - 2 * depth as i32;
                     ctx.excl = Some(tm);
+                    ctx.lastto = prev_to;
                     let s = search_node(p, key, (depth - 1) / 2, sbeta - 1, sbeta, ctx);
                     if ctx.aborted {
                         return 0;
@@ -1587,6 +1591,7 @@ fn search_node_in(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx:
             np.white = !p.white;
             np.ep = -1;
             let nr = if depth >= 6 { 4 } else { 3 };
+            ctx.lastto = 255;
             let s = -search(&np, depth - nr, -beta, -beta + 1, ctx);
             if ctx.aborted {
                 return 0;
@@ -1629,7 +1634,10 @@ fn search_node_in(p: &Pos, key: u64, depth: u32, mut alpha: i32, beta: i32, ctx:
             Some(k) if m.to as usize != k => q.bits.attacked(k, p.white),
             _ => in_check_after(q, q.white),
         };
-        let d1 = if (ext == 1 && Some(*m) == tt_mv) || chk { depth } else { depth - 1 };
+        // recapture extension: a capture on the square where the previous move captured
+        let recap = prev_to != 255 && m.to == prev_to && p.b[m.to as usize] != 0;
+        let d1 = if (ext == 1 && Some(*m) == tt_mv) || chk || recap { depth } else { depth - 1 };
+        ctx.lastto = if p.b[m.to as usize] != 0 { m.to } else { 255 };
         // late move reduction: quiet moves after the first three are searched one ply shallower
         // on a null window, and again at full depth only if they beat alpha
         let quiet = p.b[m.to as usize] == 0 && m.promo == 0;
@@ -1982,7 +1990,7 @@ fn main() {
             }
             "go" => {
                 let (limit, maxd) = parse_go(&toks, pos.white);
-                let mut ctx = Ctx { start: Instant::now(), sbuf: Vec::with_capacity(256), tbuf: Vec::with_capacity(256), limit: None, nodes: 0, aborted: false, tt: std::mem::take(&mut tt_cache), hist: vec![0; 8192], killers: vec![[Mv::default(); 2]; 64], path: game_keys.clone(), lo: game_lo, base: game_keys.len(), excl: None, pool: Vec::new(), kpool: Vec::new(), sev: vec![i32::MIN; 1024] };
+                let mut ctx = Ctx { start: Instant::now(), sbuf: Vec::with_capacity(256), tbuf: Vec::with_capacity(256), limit: None, nodes: 0, aborted: false, tt: std::mem::take(&mut tt_cache), hist: vec![0; 8192], killers: vec![[Mv::default(); 2]; 64], path: game_keys.clone(), lo: game_lo, base: game_keys.len(), excl: None, pool: Vec::new(), kpool: Vec::new(), sev: vec![i32::MIN; 1024], lastto: 255 };
                 let mut order = legal_moves(&pos);
                 order.sort_by_key(|(m, _)| std::cmp::Reverse(order_score(&pos, *m)));
                 let mut best_mv: Option<Mv> = order.first().map(|(m, _)| *m);
